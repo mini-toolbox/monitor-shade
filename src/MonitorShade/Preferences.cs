@@ -8,7 +8,7 @@ namespace MonitorShade
 {
     internal sealed class Preferences
     {
-        public int DelayMs = 3000;
+        public int DelayMs = 0;
         public readonly HashSet<string> Pins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly string path;
 

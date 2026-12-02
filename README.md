@@ -1,10 +1,10 @@
-# Mini Toolbox · 随鼠遮屏
+# 随鼠遮屏 · MonitorShade
 
-MonitorShade 是一个用于 Windows 扩展桌面的托盘工具。鼠标所在的屏幕正常显示，其他屏幕在鼠标离开 3 秒后显示纯黑，移回时自动恢复。遮罩覆盖任务栏，让闲置 OLED 屏上的游戏界面、血条或任务栏少显示一段时间。
+MonitorShade 是一个用于 Windows 扩展桌面的托盘工具。默认情况下，鼠标移出哪块屏幕，那块屏幕就立即显示纯黑，移回即恢复。遮罩覆盖任务栏，让闲置 OLED 屏上的游戏界面、血条或任务栏少显示一段时间。
 
 ## 运行
 
-在 Windows 10/11 上双击 `MonitorShade.exe`。右击任务栏通知区域里的绿色显示器图标即可设置。如果图标被折叠，先点任务栏的向上箭头。
+在 Windows 10/11 上打开本项目的 `dist` 文件夹，双击 `MonitorShade.exe`。右击任务栏通知区域里的绿色显示器图标即可设置。如果图标被折叠，先点任务栏的向上箭头。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -26,4 +26,4 @@ MonitorShade 是一个用于 Windows 扩展桌面的托盘工具。鼠标所在�
 .\dist\MonitorShade.exe
 ```
 
-第一条命令编译程序并运行跨屏行为测试，第二条启动托盘工具。只需构建时可运行 `.\build.cmd`。可执行文件是 `dist\MonitorShade.exe`，可单独复制到另一台装有 .NET Framework 4.8 或更新 4.x 版本的 Windows 电脑。源码在 `src\MonitorShade\`，测试在 `tests\`。
+第一条命令生成 `dist\MonitorShade.exe` 并运行跨屏行为测试，第二条启动托盘工具。只需构建时可运行 `.\build.cmd`。可执行文件可单独复制到另一台装有 .NET Framework 4.8 或更新 4.x 版本的 Windows 电脑。源码在 `src\MonitorShade\`，测试在 `tests\`。
