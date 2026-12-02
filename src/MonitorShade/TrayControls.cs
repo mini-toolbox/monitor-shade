@@ -33,8 +33,6 @@ namespace MonitorShade
         {
             this.selectScope = selectScope;
             menu = new ContextMenuStrip();
-            menu.Items.Add(CreateAboutMenu());
-            menu.Items.Add(new ToolStripSeparator());
 
             autoMenu = new ToolStripMenuItem("自动遮黑") { ToolTipText = AutoShadeHint };
             allScreensItem = new ToolStripMenuItem("所有屏幕");
@@ -58,6 +56,8 @@ namespace MonitorShade
                 delayMenu.DropDownItems.Add(choice);
             }
             menu.Items.Add(delayMenu);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(CreateAboutMenu());
             menu.Items.Add("退出", null, delegate { exit(); });
             trayIcon = new NotifyIcon { ContextMenuStrip = menu, Text = "随鼠遮屏" };
         }
