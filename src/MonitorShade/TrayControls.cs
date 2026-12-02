@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -11,14 +10,12 @@ namespace MonitorShade
     internal sealed class TrayControls : IDisposable
     {
         private readonly NotifyIcon trayIcon;
-        private readonly Dictionary<Tuple<string, Size>, IconAsset> iconCache =
-            new Dictionary<Tuple<string, Size>, IconAsset>();
+        private IconAsset currentIcon;
         private readonly ContextMenuStrip menu;
         private readonly ToolStripMenuItem focusItem;
         private readonly ToolStripMenuItem singleMenu;
         private readonly ToolStripMenuItem referenceMenu;
         private readonly ToolStripMenuItem allOnItem;
-        private readonly ToolStripMenuItem iconMenu;
         private readonly Dictionary<int, ToolStripMenuItem> delayChoices =
             new Dictionary<int, ToolStripMenuItem>();
         private readonly HotkeyWindow hotkey;
@@ -29,7 +26,7 @@ namespace MonitorShade
         private bool disposed;
 
         public TrayControls(Action toggleAllOn, Action<int> changeDelayMs, Action<ShadeMode, string> selectMode,
-            Action<string> togglePin, Action<IconStyle> setIconStyle, Action exit)
+            Action<string> togglePin, Action exit)
         {
             this.selectMode = selectMode;
             this.togglePin = togglePin;
@@ -60,15 +57,6 @@ namespace MonitorShade
                 delayMenu.DropDownItems.Add(choice);
             }
             menu.Items.Add(delayMenu);
-            iconMenu = new ToolStripMenuItem("托盘图标");
-            AddIconChoice("轻合眼睑", IconStyle.Blink, setIconStyle);
-            AddIconChoice("屏幕滑盖", IconStyle.PrivacyCover, setIconStyle);
-            AddIconChoice("斜杠隐私眼", IconStyle.HiddenEye, setIconStyle);
-            iconMenu.DropDownItems.Add(new ToolStripSeparator());
-            AddIconChoice("月牙光标", IconStyle.MoonPointer, setIconStyle);
-            AddIconChoice("聚光台灯", IconStyle.DeskLamp, setIconStyle);
-            AddIconChoice("百叶窗", IconStyle.Shutters, setIconStyle);
-            menu.Items.Add(iconMenu);
             menu.Items.Add("退出", null, delegate { exit(); });
 
             trayIcon = new NotifyIcon();
@@ -79,13 +67,6 @@ namespace MonitorShade
                 if (args.Button == MouseButtons.Left)
                     toggleAllOn();
             };
-        }
-
-        private void AddIconChoice(string label, IconStyle style, Action<IconStyle> setIconStyle)
-        {
-            var item = new ToolStripMenuItem(label) { Tag = style };
-            item.Click += delegate { setIconStyle(style); };
-            iconMenu.DropDownItems.Add(item);
         }
 
         private ToolStripMenuItem CreateDisplayMenu(string text, Action<ToolStripItemCollection> populate)
@@ -121,7 +102,7 @@ namespace MonitorShade
 
             bool missingTarget = !string.IsNullOrEmpty(settings.SingleId) && !IsConnected(settings.SingleId);
             singleMenu.Text = missingTarget && singleMenu.Checked ? "单屏防护（目标已断开）" : "单屏防护";
-            UpdateIcon(settings.IconStyle, settings.AllOn);
+            UpdateIcon();
             string scene = "专注";
             if (settings.AllOn)
                 scene = allOnItem.Text;
@@ -134,8 +115,6 @@ namespace MonitorShade
 
             foreach (KeyValuePair<int, ToolStripMenuItem> choice in delayChoices)
                 choice.Value.Checked = choice.Key == settings.DelayMs;
-            foreach (ToolStripMenuItem choice in iconMenu.DropDownItems.OfType<ToolStripMenuItem>())
-                choice.Checked = (IconStyle)choice.Tag == settings.IconStyle;
         }
 
         private bool IsConnected(string id)
@@ -202,18 +181,15 @@ namespace MonitorShade
                 items.Add(new ToolStripMenuItem("未检测到屏幕") { Enabled = false });
         }
 
-        private void UpdateIcon(IconStyle style, bool allOn)
+        private void UpdateIcon()
         {
-            string name = "MonitorShade.Icons." + style + (allOn ? ".allon.ico" : ".active.ico");
             Size size = TaskbarIconSize();
-            var key = Tuple.Create(name, size);
-            IconAsset asset;
-            if (!iconCache.TryGetValue(key, out asset))
-            {
-                asset = new IconAsset(name, size);
-                iconCache.Add(key, asset);
-            }
-            if (trayIcon.Icon != asset.Icon) trayIcon.Icon = asset.Icon;
+            if (currentIcon != null && currentIcon.RequestedSize == size) return;
+            var next = new IconAsset(size);
+            try { trayIcon.Icon = next.Icon; }
+            catch { next.Dispose(); throw; }
+            if (currentIcon != null) currentIcon.Dispose();
+            currentIcon = next;
         }
 
         private static Size TaskbarIconSize()
@@ -248,10 +224,13 @@ namespace MonitorShade
         private sealed class IconAsset : IDisposable
         {
             private readonly Stream stream;
+            public Size RequestedSize { get; private set; }
             public Icon Icon { get; private set; }
 
-            public IconAsset(string name, Size size)
+            public IconAsset(Size size)
             {
+                const string name = "MonitorShade.Icons.MonitorShade.ico";
+                RequestedSize = size;
                 stream = typeof(TrayControls).Assembly.GetManifestResourceStream(name);
                 if (stream == null) throw new InvalidOperationException("缺少托盘图标资源 " + name);
                 try { Icon = new Icon(stream, size); }
@@ -274,8 +253,7 @@ namespace MonitorShade
             trayIcon.Visible = false;
             trayIcon.Dispose();
             menu.Dispose();
-            foreach (IconAsset asset in iconCache.Values) asset.Dispose();
-            iconCache.Clear();
+            if (currentIcon != null) currentIcon.Dispose();
         }
 
         private sealed class HotkeyWindow : NativeWindow, IDisposable

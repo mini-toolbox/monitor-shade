@@ -7,14 +7,11 @@ using System.Text;
 namespace MonitorShade
 {
     internal enum ShadeMode { Focus, Single, Reference }
-    internal enum IconStyle { MoonPointer, DeskLamp, Shutters, Blink, PrivacyCover, HiddenEye }
 
     internal sealed class Preferences
     {
-        private const IconStyle DefaultIcon = IconStyle.Blink;
         public int DelayMs = 0;
         public ShadeMode Mode = ShadeMode.Focus;
-        public IconStyle IconStyle = DefaultIcon;
         public bool AllOn;
         public string SingleId;
         public readonly HashSet<string> Pins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -49,7 +46,6 @@ namespace MonitorShade
             AllOn = false;
             SingleId = null;
             DelayMs = 0;
-            IconStyle = DefaultIcon;
             Pins.Clear();
             foreach (string line in lines)
             {
@@ -76,11 +72,6 @@ namespace MonitorShade
                         bool allOn;
                         if (bool.TryParse(value, out allOn)) AllOn = allOn;
                         break;
-                    case "iconStyle":
-                        IconStyle style;
-                        if (Enum.TryParse(value, true, out style) && Enum.IsDefined(typeof(IconStyle), style))
-                            IconStyle = style;
-                        break;
                     case "singleId":
                         if (value.Length > 0) SingleId = value;
                         break;
@@ -97,7 +88,6 @@ namespace MonitorShade
             var lines = new List<string> {
                 "delayMs=" + DelayMs.ToString(CultureInfo.InvariantCulture),
                 "mode=" + Mode,
-                "iconStyle=" + IconStyle,
                 "allOn=" + (AllOn ? "true" : "false")
             };
             if (!string.IsNullOrEmpty(SingleId)) lines.Add("singleId=" + SingleId);
