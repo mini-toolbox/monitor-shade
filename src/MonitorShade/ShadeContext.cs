@@ -30,8 +30,10 @@ namespace MonitorShade
 
         public ShadeContext()
         {
-            settings.Load();
-            tray = new TrayControls(TogglePause, SetDelay, ToggleScreen, ExitThread);
+            ReadDisplays();
+            settings.Load(displays.Select(display => display.Id));
+            nextDisplayCheck = clock.ElapsedMilliseconds + 1000;
+            tray = new TrayControls(SelectScope, SetDelay, ExitThread);
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
             timer.Tick += delegate { Refresh(false); };
             timer.Interval = 32;
@@ -85,7 +87,8 @@ namespace MonitorShade
                 tray.Update(settings, displays);
             }
 
-            bool watchPointer = !settings.Paused && selected.Count > 0 && displays.Count > 1;
+            bool alwaysOn = settings.Scope == ShadeScope.AlwaysOn;
+            bool watchPointer = !alwaysOn && selected.Count > 0 && displays.Count > 1;
             if (force) timer.Interval = watchPointer ? 32 : 250;
             string active = null;
             Point pointer;
@@ -101,7 +104,7 @@ namespace MonitorShade
             if (!force && active == lastActive && now < policy.NextChangeMs) return;
             lastActive = active;
             var cover = policy.Update(displays.Select(display => display.Id), active, selected,
-                settings.Paused, now, settings.DelayMs);
+                alwaysOn, now, settings.DelayMs);
 
             // Reveal the destination before showing a cover on the screen just left.
             foreach (var pair in overlays)
@@ -119,16 +122,12 @@ namespace MonitorShade
             }
         }
 
-        private void TogglePause()
+        private void SelectScope(ShadeScope scope, string id)
         {
-            settings.Paused = !settings.Paused;
-            ApplyAndSave();
-        }
-
-        private void ToggleScreen(string id)
-        {
-            if (!displays.Any(display => string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))) return;
-            settings.ToggleScreen(id, displays.Select(display => display.Id));
+            if (scope == ShadeScope.Single &&
+                !displays.Any(display => string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))) return;
+            settings.Scope = scope;
+            settings.ScreenId = scope == ShadeScope.Single ? id : null;
             ApplyAndSave();
         }
 

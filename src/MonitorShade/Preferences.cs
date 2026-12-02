@@ -7,17 +7,16 @@ using System.Text;
 
 namespace MonitorShade
 {
+    internal enum ShadeScope { Single, All, AlwaysOn }
+
     internal sealed class Preferences
     {
         private enum LegacyMode { Focus, Single, Reference }
 
+        public ShadeScope Scope = ShadeScope.All;
+        public string ScreenId;
         public int DelayMs;
-        public bool Paused;
         private readonly string path;
-        // Before the first edit, all screens are selected except old "always on" pins.
-        // After editing, the list contains exactly the selected IDs, even when unplugged.
-        private bool defaultSelected = true;
-        private HashSet<string> screenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public Preferences(string path)
         {
@@ -27,24 +26,11 @@ namespace MonitorShade
         public bool IsSelected(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
-            return defaultSelected ? !screenIds.Contains(id) : screenIds.Contains(id);
+            return Scope == ShadeScope.All || (Scope == ShadeScope.Single
+                && string.Equals(id, ScreenId, StringComparison.OrdinalIgnoreCase));
         }
 
-        public void ToggleScreen(string id, IEnumerable<string> connectedIds)
-        {
-            if (string.IsNullOrEmpty(id)) return;
-            var connected = new HashSet<string>(connectedIds, StringComparer.OrdinalIgnoreCase);
-            if (!connected.Contains(id)) return;
-            if (defaultSelected)
-            {
-                connected.ExceptWith(screenIds);
-                screenIds = connected;
-                defaultSelected = false;
-            }
-            if (!screenIds.Remove(id)) screenIds.Add(id);
-        }
-
-        public void Load()
+        public void Load(IEnumerable<string> connectedIds)
         {
             if (!File.Exists(path)) return;
             string[] lines;
@@ -53,7 +39,7 @@ namespace MonitorShade
             catch (UnauthorizedAccessException) { return; }
 
             var values = lines.Select(line => line.Split(new[] { '=' }, 2))
-                .Where(parts => parts.Length == 2 && parts[1].Length > 0)
+                .Where(parts => parts.Length == 2)
                 .ToLookup(parts => parts[0], parts => parts[1], StringComparer.OrdinalIgnoreCase);
 
             int ms;
@@ -61,31 +47,79 @@ namespace MonitorShade
             if (int.TryParse(values["delayMs"].LastOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out ms)
                 && (ms == 1000 || ms == 3000 || ms == 5000 || ms == 10000))
                 DelayMs = ms;
-            bool.TryParse(values["paused"].LastOrDefault() ?? values["allOn"].LastOrDefault(), out Paused);
 
-            screenIds.Clear();
-            if (bool.TryParse(values["defaultSelected"].LastOrDefault(), out defaultSelected))
+            ScreenId = null;
+            Scope = ShadeScope.AlwaysOn;
+            if (values.Contains("scope"))
             {
-                screenIds.UnionWith(values[defaultSelected ? "excluded" : "selected"]);
+                ShadeScope saved;
+                if (Enum.TryParse(values["scope"].Last(), true, out saved) && Enum.IsDefined(typeof(ShadeScope), saved))
+                {
+                    if (saved == ShadeScope.Single) SetSingle(values["screenId"].LastOrDefault());
+                    else Scope = saved;
+                }
                 return;
             }
 
-            // Migrate only the active legacy mode. Other saved choices were dormant.
-            LegacyMode mode = values["pin"].Any() ? LegacyMode.Reference : LegacyMode.Focus;
+            bool paused;
+            if (bool.TryParse(values["paused"].LastOrDefault() ?? values["allOn"].LastOrDefault(), out paused) && paused)
+                return;
+
+            bool defaultSelected;
+            if (bool.TryParse(values["defaultSelected"].LastOrDefault(), out defaultSelected))
+            {
+                MigrateChecklist(defaultSelected, values[defaultSelected ? "excluded" : "selected"], connectedIds);
+                return;
+            }
+
+            // Older versions kept settings for inactive modes. Use only the active one's IDs.
+            LegacyMode mode = values["pin"].Any(id => !string.IsNullOrEmpty(id)) ? LegacyMode.Reference : LegacyMode.Focus;
             foreach (string value in values["mode"])
             {
                 LegacyMode parsed;
                 if (Enum.TryParse(value, true, out parsed) && Enum.IsDefined(typeof(LegacyMode), parsed))
                     mode = parsed;
             }
-            defaultSelected = mode != LegacyMode.Single;
-            if (mode == LegacyMode.Single)
+            switch (mode)
             {
-                string single = values["singleId"].LastOrDefault();
-                if (single != null) screenIds.Add(single);
+                case LegacyMode.Focus: Scope = ShadeScope.All; break;
+                case LegacyMode.Single: SetSingle(values["singleId"].LastOrDefault(id => !string.IsNullOrEmpty(id))); break;
+                case LegacyMode.Reference: MigrateChecklist(true, values["pin"], connectedIds); break;
             }
-            else if (mode == LegacyMode.Reference)
-                screenIds.UnionWith(values["pin"]);
+        }
+
+        private void SetSingle(string id)
+        {
+            ScreenId = string.IsNullOrWhiteSpace(id) ? null : id;
+            Scope = ScreenId == null ? ShadeScope.AlwaysOn : ShadeScope.Single;
+        }
+
+        private void MigrateChecklist(bool defaultSelected, IEnumerable<string> storedIds, IEnumerable<string> connectedIds)
+        {
+            var ids = new HashSet<string>(storedIds.Where(id => !string.IsNullOrEmpty(id)), StringComparer.OrdinalIgnoreCase);
+            if (defaultSelected && ids.Count == 0)
+            {
+                Scope = ShadeScope.All;
+                return;
+            }
+            if (!defaultSelected && ids.Count <= 1)
+            {
+                SetSingle(ids.FirstOrDefault()); // Keep an explicitly selected screen even while it is disconnected.
+                return;
+            }
+
+            var connected = new HashSet<string>(connectedIds, StringComparer.OrdinalIgnoreCase);
+            if (defaultSelected)
+            {
+                connected.ExceptWith(ids);
+                // With real exclusions, All would also shade those screens if they were reconnected.
+                SetSingle(connected.Count == 1 ? connected.First() : null);
+            }
+            else
+            {
+                // A partial multi-selection cannot be expressed by the new menu.
+                Scope = ids.SetEquals(connected) ? ShadeScope.All : ShadeScope.AlwaysOn;
+            }
         }
 
         public void Save()
@@ -93,13 +127,10 @@ namespace MonitorShade
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".tmp";
             var lines = new List<string> {
-                "delayMs=" + DelayMs.ToString(CultureInfo.InvariantCulture),
-                "paused=" + (Paused ? "true" : "false"),
-                "defaultSelected=" + (defaultSelected ? "true" : "false")
+                "scope=" + Scope,
+                "delayMs=" + DelayMs.ToString(CultureInfo.InvariantCulture)
             };
-            string key = defaultSelected ? "excluded=" : "selected=";
-            foreach (string id in screenIds.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
-                lines.Add(key + id);
+            if (Scope == ShadeScope.Single && !string.IsNullOrEmpty(ScreenId)) lines.Add("screenId=" + ScreenId);
             File.WriteAllLines(temp, lines, Encoding.UTF8);
             if (File.Exists(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);
