@@ -6,15 +6,32 @@ using System.Text;
 
 namespace MonitorShade
 {
+    internal enum ShadeMode { Focus, Single, Reference }
+
     internal sealed class Preferences
     {
         public int DelayMs = 0;
+        public ShadeMode Mode = ShadeMode.Focus;
+        public bool AllOn;
+        public string SingleId;
         public readonly HashSet<string> Pins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly string path;
 
         public Preferences(string path)
         {
             this.path = path;
+        }
+
+        public bool CanShade(string id)
+        {
+            if (AllOn || string.IsNullOrEmpty(id)) return false;
+            switch (Mode)
+            {
+                case ShadeMode.Focus: return true;
+                case ShadeMode.Single: return string.Equals(SingleId, id, StringComparison.OrdinalIgnoreCase);
+                case ShadeMode.Reference: return !Pins.Contains(id);
+                default: return false;
+            }
         }
 
         public void Load()
@@ -25,25 +42,55 @@ namespace MonitorShade
             catch (IOException) { return; }
             catch (UnauthorizedAccessException) { return; }
 
+            ShadeMode? savedMode = null;
+            AllOn = false;
+            SingleId = null;
+            DelayMs = 0;
+            Pins.Clear();
             foreach (string line in lines)
             {
-                if (line.StartsWith("delayMs=", StringComparison.Ordinal))
+                int separator = line.IndexOf('=');
+                if (separator < 0) continue;
+                string value = line.Substring(separator + 1);
+                switch (line.Substring(0, separator))
                 {
-                    int ms;
-                    if (int.TryParse(line.Substring(8), NumberStyles.None, CultureInfo.InvariantCulture, out ms)
-                        && (ms == 0 || ms == 1000 || ms == 3000 || ms == 5000 || ms == 10000))
-                        DelayMs = ms;
+                    case "delayMs":
+                        int ms;
+                        if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out ms)
+                            && (ms == 0 || ms == 1000 || ms == 3000 || ms == 5000 || ms == 10000))
+                            DelayMs = ms;
+                        break;
+                    case "pin":
+                        if (value.Length > 0) Pins.Add(value);
+                        break;
+                    case "mode":
+                        ShadeMode mode;
+                        if (Enum.TryParse(value, true, out mode) && Enum.IsDefined(typeof(ShadeMode), mode))
+                            savedMode = mode;
+                        break;
+                    case "allOn":
+                        bool allOn;
+                        if (bool.TryParse(value, out allOn)) AllOn = allOn;
+                        break;
+                    case "singleId":
+                        if (value.Length > 0) SingleId = value;
+                        break;
                 }
-                else if (line.StartsWith("pin=", StringComparison.Ordinal) && line.Length > 4)
-                    Pins.Add(line.Substring(4));
             }
+            // Older files used pin entries to mark displays as always lit.
+            Mode = savedMode ?? (Pins.Count == 0 ? ShadeMode.Focus : ShadeMode.Reference);
         }
 
         public void Save()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".tmp";
-            var lines = new List<string> { "delayMs=" + DelayMs.ToString(CultureInfo.InvariantCulture) };
+            var lines = new List<string> {
+                "delayMs=" + DelayMs.ToString(CultureInfo.InvariantCulture),
+                "mode=" + Mode,
+                "allOn=" + (AllOn ? "true" : "false")
+            };
+            if (!string.IsNullOrEmpty(SingleId)) lines.Add("singleId=" + SingleId);
             foreach (string id in Pins) lines.Add("pin=" + id);
             File.WriteAllLines(temp, lines, Encoding.UTF8);
             if (File.Exists(path)) File.Replace(temp, path, null);

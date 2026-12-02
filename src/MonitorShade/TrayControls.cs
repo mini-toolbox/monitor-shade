@@ -12,36 +12,41 @@ namespace MonitorShade
         private readonly Icon activeIcon;
         private readonly Icon pausedIcon;
         private readonly ContextMenuStrip menu;
-        private readonly ToolStripMenuItem pauseItem;
-        private readonly ToolStripMenuItem pinMenu;
+        private readonly ToolStripMenuItem focusItem;
+        private readonly ToolStripMenuItem singleMenu;
+        private readonly ToolStripMenuItem referenceMenu;
+        private readonly ToolStripMenuItem allOnItem;
         private readonly Dictionary<int, ToolStripMenuItem> delayChoices =
             new Dictionary<int, ToolStripMenuItem>();
         private readonly HotkeyWindow hotkey;
+        private readonly Action<ShadeMode, string> selectMode;
         private readonly Action<string> togglePin;
         private IList<DisplayInfo> displays = new DisplayInfo[0];
-        private ISet<string> pins = new HashSet<string>();
-        private bool? lastPaused;
-        private int lastDelay = -1;
+        private Preferences settings;
         private bool disposed;
 
-        public TrayControls(Action togglePause, Action<int> changeDelayMs, Action<string> togglePin, Action exit)
+        public TrayControls(Action toggleAllOn, Action<int> changeDelayMs, Action<ShadeMode, string> selectMode,
+            Action<string> togglePin, Action exit)
         {
+            this.selectMode = selectMode;
             this.togglePin = togglePin;
-            hotkey = new HotkeyWindow(togglePause);
+            hotkey = new HotkeyWindow(toggleAllOn);
             menu = new ContextMenuStrip();
-            pauseItem = new ToolStripMenuItem("暂停遮罩，点亮全部屏幕");
-            pauseItem.Click += delegate { togglePause(); };
-            menu.Items.Add(pauseItem);
-            if (hotkey.Registered)
-            {
-                pauseItem.ShortcutKeyDisplayString = "Ctrl+Alt+F10";
-            }
-            else
-            {
-                menu.Items.Add(new ToolStripMenuItem("快捷键不可用，可双击托盘图标切换") { Enabled = false });
-            }
-            menu.Items.Add(new ToolStripSeparator());
 
+            focusItem = new ToolStripMenuItem("专注 · 只亮鼠标所在屏幕");
+            focusItem.Click += delegate { selectMode(ShadeMode.Focus, null); };
+            menu.Items.Add(focusItem);
+            singleMenu = CreateDisplayMenu("单屏防护", PopulateSingleMenu);
+            referenceMenu = CreateDisplayMenu("对照办公 · 指定屏幕常亮", PopulateReferenceMenu);
+            allOnItem = new ToolStripMenuItem("全部常亮");
+            allOnItem.Click += delegate { if (settings != null && !settings.AllOn) toggleAllOn(); };
+            menu.Items.Add(allOnItem);
+            if (hotkey.Registered)
+                allOnItem.ShortcutKeyDisplayString = "Ctrl+Alt+F10";
+            else
+                menu.Items.Add(new ToolStripMenuItem("快捷键不可用，可双击托盘图标切换") { Enabled = false });
+
+            menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem delayMenu = new ToolStripMenuItem("移出多久后变黑");
             foreach (int delay in new int[] { 0, 1000, 3000, 5000, 10000 })
             {
@@ -52,12 +57,6 @@ namespace MonitorShade
                 delayMenu.DropDownItems.Add(choice);
             }
             menu.Items.Add(delayMenu);
-
-            pinMenu = new ToolStripMenuItem("保持常亮的屏幕");
-            pinMenu.DropDownItems.Add(new ToolStripMenuItem("未检测到屏幕") { Enabled = false });
-            pinMenu.DropDownOpening += delegate { PopulatePinMenu(); };
-            menu.Items.Add(pinMenu);
-            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { exit(); });
 
             activeIcon = DrawMonitorIcon(false);
@@ -65,71 +64,124 @@ namespace MonitorShade
             trayIcon = new NotifyIcon();
             trayIcon.ContextMenuStrip = menu;
             trayIcon.Icon = activeIcon;
-            trayIcon.Text = "MonitorShade · 鼠标移出后变黑";
+            trayIcon.Text = "随鼠遮屏";
             trayIcon.MouseDoubleClick += delegate(object sender, MouseEventArgs args)
             {
                 if (args.Button == MouseButtons.Left)
-                    togglePause();
+                    toggleAllOn();
             };
             trayIcon.Visible = true;
         }
 
-        public void Update(bool paused, int delayMs, IList<DisplayInfo> displays, ISet<string> pins)
+        private ToolStripMenuItem CreateDisplayMenu(string text, Action<ToolStripItemCollection> populate)
         {
-            this.displays = displays;
-            this.pins = pins;
-            if (lastPaused != paused)
+            var item = new ToolStripMenuItem(text);
+            // A submenu needs an initial entry for WinForms to show its arrow.
+            item.DropDownItems.Add("未检测到屏幕");
+            item.DropDownOpening += delegate
             {
-                lastPaused = paused;
-                pauseItem.Text = paused ? "恢复鼠标移出后变黑" : "暂停遮罩，点亮全部屏幕";
-                trayIcon.Icon = paused ? pausedIcon : activeIcon;
-                trayIcon.Text = paused ? "MonitorShade · 已暂停" : "MonitorShade · 鼠标移出后变黑";
-            }
-            if (lastDelay != delayMs)
-            {
-                lastDelay = delayMs;
-                foreach (KeyValuePair<int, ToolStripMenuItem> choice in delayChoices)
-                    choice.Value.Checked = choice.Key == delayMs;
-            }
+                while (item.DropDownItems.Count > 0)
+                {
+                    ToolStripItem old = item.DropDownItems[0];
+                    item.DropDownItems.RemoveAt(0);
+                    old.Dispose();
+                }
+                if (settings != null)
+                    populate(item.DropDownItems);
+                if (item.DropDownItems.Count == 0)
+                    item.DropDownItems.Add(new ToolStripMenuItem("未检测到屏幕") { Enabled = false });
+            };
+            menu.Items.Add(item);
+            return item;
         }
 
-        // Take the current topology when the submenu opens. Polling must not tear down
-        // items while the user is clicking them or create new menu handles every tick.
-        private void PopulatePinMenu()
+        public void Update(Preferences settings, IList<DisplayInfo> displays)
         {
-            while (pinMenu.DropDownItems.Count != 0)
-            {
-                ToolStripItem oldItem = pinMenu.DropDownItems[0];
-                pinMenu.DropDownItems.RemoveAt(0);
-                oldItem.Dispose();
-            }
+            this.settings = settings;
+            this.displays = displays;
+            focusItem.Checked = !settings.AllOn && settings.Mode == ShadeMode.Focus;
+            singleMenu.Checked = !settings.AllOn && settings.Mode == ShadeMode.Single;
+            referenceMenu.Checked = !settings.AllOn && settings.Mode == ShadeMode.Reference;
+            allOnItem.Checked = settings.AllOn;
+
+            bool missingTarget = !string.IsNullOrEmpty(settings.SingleId) && !IsConnected(settings.SingleId);
+            singleMenu.Text = missingTarget && singleMenu.Checked ? "单屏防护（目标已断开）" : "单屏防护";
+            trayIcon.Icon = settings.AllOn ? pausedIcon : activeIcon;
+            string scene = "专注";
+            if (settings.AllOn)
+                scene = allOnItem.Text;
+            else if (singleMenu.Checked)
+                scene = singleMenu.Text;
+            else if (referenceMenu.Checked)
+                scene = "对照办公";
+            trayIcon.Text = "随鼠遮屏 · " + scene;
+
+            foreach (KeyValuePair<int, ToolStripMenuItem> choice in delayChoices)
+                choice.Value.Checked = choice.Key == settings.DelayMs;
+        }
+
+        private bool IsConnected(string id)
+        {
+            foreach (DisplayInfo display in displays)
+                if (string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        private static string ScreenName(string id)
+        {
+            const string prefix = @"\\.\DISPLAY";
+            return id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                ? "屏幕 " + id.Substring(prefix.Length) : id;
+        }
+
+        private static string ScreenLabel(DisplayInfo display)
+        {
+            return ScreenName(display.Id) + "   " + display.Bounds.Width + " × " + display.Bounds.Height
+                + (display.Primary ? "（主屏）" : "");
+        }
+
+        private void PopulateSingleMenu(ToolStripItemCollection items)
+        {
+            string target = settings.SingleId;
+            if (!string.IsNullOrEmpty(target) && !IsConnected(target))
+                items.Add(new ToolStripMenuItem("仅" + ScreenName(target) + "（已断开）") { Checked = true, Enabled = false });
+
             foreach (DisplayInfo display in displays)
             {
                 string id = display.Id;
-                string label = id;
-                const string prefix = @"\\.\DISPLAY";
-                if (id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    label = "显示器 " + id.Substring(prefix.Length);
-                label += "   " + display.Bounds.Width + " × " + display.Bounds.Height;
-                if (display.Primary)
-                    label += "（主屏）";
-                ToolStripMenuItem item = new ToolStripMenuItem(label);
-                item.Checked = pins.Contains(id);
-                item.Click += delegate
-                {
-                    foreach (DisplayInfo connected in displays)
-                    {
-                        if (string.Equals(connected.Id, id, StringComparison.OrdinalIgnoreCase))
-                        {
-                            togglePin(id);
-                            return;
-                        }
-                    }
-                };
-                pinMenu.DropDownItems.Add(item);
+                var item = new ToolStripMenuItem("仅" + ScreenLabel(display));
+                item.Checked = string.Equals(id, target, StringComparison.OrdinalIgnoreCase);
+                item.Click += delegate { if (IsConnected(id)) selectMode(ShadeMode.Single, id); };
+                items.Add(item);
             }
-            if (displays.Count == 0)
-                pinMenu.DropDownItems.Add(new ToolStripMenuItem("未检测到屏幕") { Enabled = false });
+        }
+
+        private void PopulateReferenceMenu(ToolStripItemCollection items)
+        {
+            var use = new ToolStripMenuItem("启用已选组合");
+            use.Enabled = settings.Pins.Count != 0;
+            use.Click += delegate { selectMode(ShadeMode.Reference, null); };
+            items.Add(use);
+            items.Add(new ToolStripSeparator());
+            foreach (DisplayInfo display in displays)
+            {
+                string id = display.Id;
+                var item = new ToolStripMenuItem(ScreenLabel(display));
+                item.Checked = settings.Pins.Contains(id);
+                item.Click += delegate { if (IsConnected(id)) togglePin(id); };
+                items.Add(item);
+            }
+            foreach (string pin in settings.Pins)
+            {
+                if (IsConnected(pin)) continue;
+                string id = pin;
+                var item = new ToolStripMenuItem(ScreenName(id) + "（已断开）") { Checked = true };
+                item.Click += delegate { if (settings.Pins.Contains(id)) togglePin(id); };
+                items.Add(item);
+            }
+            if (displays.Count == 0 && settings.Pins.Count == 0)
+                items.Add(new ToolStripMenuItem("未检测到屏幕") { Enabled = false });
         }
 
         private static Icon DrawMonitorIcon(bool paused)

@@ -19,7 +19,7 @@ echo Built "%CD%\dist\MonitorShade.exe"
 if /i not "%~1"=="test" goto done
 if not exist build mkdir build
 if errorlevel 1 goto fail
-"%csc%" %common% /target:exe /out:build\ShadePolicyTests.exe /reference:System.dll,System.Core.dll src\MonitorShade\ShadePolicy.cs tests\ShadePolicyTests.cs
+"%csc%" %common% /target:exe /out:build\ShadePolicyTests.exe /reference:System.dll,System.Core.dll src\MonitorShade\ShadePolicy.cs src\MonitorShade\Preferences.cs tests\ShadePolicyTests.cs
 if errorlevel 1 goto fail
 build\ShadePolicyTests.exe
 if errorlevel 1 goto fail
