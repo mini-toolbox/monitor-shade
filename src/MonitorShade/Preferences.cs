@@ -2,36 +2,46 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace MonitorShade
 {
-    internal enum ShadeMode { Focus, Single, Reference }
-
     internal sealed class Preferences
     {
-        public int DelayMs = 0;
-        public ShadeMode Mode = ShadeMode.Focus;
-        public bool AllOn;
-        public string SingleId;
-        public readonly HashSet<string> Pins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private enum LegacyMode { Focus, Single, Reference }
+
+        public int DelayMs;
+        public bool Paused;
         private readonly string path;
+        // Before the first edit, all screens are selected except old "always on" pins.
+        // After editing, the list contains exactly the selected IDs, even when unplugged.
+        private bool defaultSelected = true;
+        private HashSet<string> screenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public Preferences(string path)
         {
             this.path = path;
         }
 
-        public bool CanShade(string id)
+        public bool IsSelected(string id)
         {
-            if (AllOn || string.IsNullOrEmpty(id)) return false;
-            switch (Mode)
+            if (string.IsNullOrEmpty(id)) return false;
+            return defaultSelected ? !screenIds.Contains(id) : screenIds.Contains(id);
+        }
+
+        public void ToggleScreen(string id, IEnumerable<string> connectedIds)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            var connected = new HashSet<string>(connectedIds, StringComparer.OrdinalIgnoreCase);
+            if (!connected.Contains(id)) return;
+            if (defaultSelected)
             {
-                case ShadeMode.Focus: return true;
-                case ShadeMode.Single: return string.Equals(SingleId, id, StringComparison.OrdinalIgnoreCase);
-                case ShadeMode.Reference: return !Pins.Contains(id);
-                default: return false;
+                connected.ExceptWith(screenIds);
+                screenIds = connected;
+                defaultSelected = false;
             }
+            if (!screenIds.Remove(id)) screenIds.Add(id);
         }
 
         public void Load()
@@ -42,43 +52,40 @@ namespace MonitorShade
             catch (IOException) { return; }
             catch (UnauthorizedAccessException) { return; }
 
-            ShadeMode? savedMode = null;
-            AllOn = false;
-            SingleId = null;
+            var values = lines.Select(line => line.Split(new[] { '=' }, 2))
+                .Where(parts => parts.Length == 2 && parts[1].Length > 0)
+                .ToLookup(parts => parts[0], parts => parts[1], StringComparer.OrdinalIgnoreCase);
+
+            int ms;
             DelayMs = 0;
-            Pins.Clear();
-            foreach (string line in lines)
+            if (int.TryParse(values["delayMs"].LastOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out ms)
+                && (ms == 1000 || ms == 3000 || ms == 5000 || ms == 10000))
+                DelayMs = ms;
+            bool.TryParse(values["paused"].LastOrDefault() ?? values["allOn"].LastOrDefault(), out Paused);
+
+            screenIds.Clear();
+            if (bool.TryParse(values["defaultSelected"].LastOrDefault(), out defaultSelected))
             {
-                int separator = line.IndexOf('=');
-                if (separator < 0) continue;
-                string value = line.Substring(separator + 1);
-                switch (line.Substring(0, separator))
-                {
-                    case "delayMs":
-                        int ms;
-                        if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out ms)
-                            && (ms == 0 || ms == 1000 || ms == 3000 || ms == 5000 || ms == 10000))
-                            DelayMs = ms;
-                        break;
-                    case "pin":
-                        if (value.Length > 0) Pins.Add(value);
-                        break;
-                    case "mode":
-                        ShadeMode mode;
-                        if (Enum.TryParse(value, true, out mode) && Enum.IsDefined(typeof(ShadeMode), mode))
-                            savedMode = mode;
-                        break;
-                    case "allOn":
-                        bool allOn;
-                        if (bool.TryParse(value, out allOn)) AllOn = allOn;
-                        break;
-                    case "singleId":
-                        if (value.Length > 0) SingleId = value;
-                        break;
-                }
+                screenIds.UnionWith(values[defaultSelected ? "excluded" : "selected"]);
+                return;
             }
-            // Older files used pin entries to mark displays as always lit.
-            Mode = savedMode ?? (Pins.Count == 0 ? ShadeMode.Focus : ShadeMode.Reference);
+
+            // Migrate only the active legacy mode. Other saved choices were dormant.
+            LegacyMode mode = values["pin"].Any() ? LegacyMode.Reference : LegacyMode.Focus;
+            foreach (string value in values["mode"])
+            {
+                LegacyMode parsed;
+                if (Enum.TryParse(value, true, out parsed) && Enum.IsDefined(typeof(LegacyMode), parsed))
+                    mode = parsed;
+            }
+            defaultSelected = mode != LegacyMode.Single;
+            if (mode == LegacyMode.Single)
+            {
+                string single = values["singleId"].LastOrDefault();
+                if (single != null) screenIds.Add(single);
+            }
+            else if (mode == LegacyMode.Reference)
+                screenIds.UnionWith(values["pin"]);
         }
 
         public void Save()
@@ -87,11 +94,12 @@ namespace MonitorShade
             string temp = path + ".tmp";
             var lines = new List<string> {
                 "delayMs=" + DelayMs.ToString(CultureInfo.InvariantCulture),
-                "mode=" + Mode,
-                "allOn=" + (AllOn ? "true" : "false")
+                "paused=" + (Paused ? "true" : "false"),
+                "defaultSelected=" + (defaultSelected ? "true" : "false")
             };
-            if (!string.IsNullOrEmpty(SingleId)) lines.Add("singleId=" + SingleId);
-            foreach (string id in Pins) lines.Add("pin=" + id);
+            string key = defaultSelected ? "excluded=" : "selected=";
+            foreach (string id in screenIds.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
+                lines.Add(key + id);
             File.WriteAllLines(temp, lines, Encoding.UTF8);
             if (File.Exists(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);

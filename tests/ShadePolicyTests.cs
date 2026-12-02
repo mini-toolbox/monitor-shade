@@ -15,8 +15,8 @@ internal static class ShadePolicyTests
 
         public void Expect(long now, string active, params string[] expected)
         {
-            var keepLit = new HashSet<string>(Connected.Where(id => !Settings.CanShade(id)), StringComparer.OrdinalIgnoreCase);
-            var covered = policy.Update(Connected, active, keepLit, Settings.AllOn, now, Settings.DelayMs);
+            var selected = new HashSet<string>(Connected.Where(Settings.IsSelected), StringComparer.OrdinalIgnoreCase);
+            var covered = policy.Update(Connected, active, selected, Settings.Paused, now, Settings.DelayMs);
             if (!covered.SetEquals(expected))
                 throw new Exception(string.Format("At {0} ms with pointer on {1}: expected [{2}], got [{3}]",
                     now, active ?? "(unknown)", string.Join(", ", expected), string.Join(", ", covered)));
@@ -48,16 +48,15 @@ internal static class ShadePolicyTests
         d.Expect(2900, "B", "A", "C");
     }
 
-    private static void PinAndUnpin()
+    private static void DeselectAndReselect()
     {
         var d = new Desktop();
-        d.Settings.Mode = ShadeMode.Reference;
         d.Expect(0, "A");
         d.Expect(1000, "A", "B", "C");
-        d.Settings.Pins.Add("B");
+        d.Settings.ToggleScreen("B", d.Connected);
         d.Expect(1001, "A", "C");
         d.Expect(2001, "A", "C");
-        d.Settings.Pins.Remove("B");
+        d.Settings.ToggleScreen("B", d.Connected);
         d.Expect(2002, "A", "C");
         d.Expect(3002, "A", "B", "C");
     }
@@ -67,9 +66,9 @@ internal static class ShadePolicyTests
         var d = new Desktop();
         d.Expect(0, "A");
         d.Expect(1000, "A", "B", "C");
-        d.Settings.AllOn = true;
+        d.Settings.Paused = true;
         d.Expect(1001, "A");
-        d.Settings.AllOn = false;
+        d.Settings.Paused = false;
         d.Expect(5000, "B");
         d.Expect(6000, "B", "A", "C");
         d.Expect(6001, null);
@@ -108,42 +107,24 @@ internal static class ShadePolicyTests
         d.Expect(601, "B", "A", "C");
     }
 
-    private static void SwitchModesAndRestore()
+    private static void SelectedScreensSurviveReconnect()
     {
         var d = new Desktop();
         d.Settings.DelayMs = 0;
-        d.Settings.Pins.Add("B");
-        d.Settings.SingleId = "c";
-        d.Expect(0, "A", "B", "C");
-        d.Settings.Mode = ShadeMode.Single;
-        d.Expect(1, "A", "C");
-        d.Expect(2, "C");
-        d.Settings.Mode = ShadeMode.Reference;
-        d.Expect(3, "C", "A");
-        d.Settings.AllOn = true;
-        d.Expect(4, "C");
-        d.Settings.AllOn = false;
-        d.Expect(5, "C", "A");
-        d.Settings.Mode = ShadeMode.Single;
-        d.Expect(6, "B", "C");
-        d.Settings.Mode = ShadeMode.Focus;
-        d.Expect(7, "B", "A", "C");
-    }
-
-    private static void SingleTargetDisconnected()
-    {
-        var d = new Desktop();
-        d.Settings.DelayMs = 0;
-        d.Settings.Mode = ShadeMode.Single;
-        d.Expect(0, "A");                    // No selection leaves all displays on.
-        d.Settings.SingleId = "C";
+        d.Settings.ToggleScreen("A", d.Connected);
+        d.Settings.ToggleScreen("B", d.Connected);
         d.Expect(1, "B", "C");
         d.Connected = new[] { "A", "B" };
         d.Expect(2, "A");
         d.Connected = new[] { "A", "B", "D" };
-        d.Expect(3, "A");                    // Another display cannot inherit C's role.
+        d.Expect(3, "A");                    // A newly connected monitor starts unchecked.
+        d.Settings.ToggleScreen("b", d.Connected);
         d.Connected = new[] { "A", "B", "D", "C" };
-        d.Expect(4, "D", "C");
+        d.Expect(4, "D", "B", "C");          // C remained selected while it was unplugged.
+        d.Settings.Paused = true;
+        d.Expect(5, "D");
+        d.Settings.Paused = false;
+        d.Expect(6, "C", "B");
     }
 
     private static void WithSettingsFile(Action<string> test)
@@ -160,65 +141,98 @@ internal static class ShadePolicyTests
         }
     }
 
-    private static void MigrateLegacySettings()
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    private static void MigrateLegacySingle()
+    {
+        WithSettingsFile(delegate(string file)
+        {
+            const string first = @"\\.\DISPLAY1", second = @"\\.\DISPLAY2", third = @"\\.\DISPLAY3";
+            File.WriteAllLines(file, new[] { "delayMs=5000", "mode=Single", "allOn=true",
+                "singleId=" + third, "pin=" + first, "pin=" + second });
+            var settings = new Preferences(file);
+            settings.Load();
+            Check(settings.Paused && settings.DelayMs == 5000, "Legacy pause or delay lost");
+            Check(!settings.IsSelected(first) && !settings.IsSelected(second)
+                && settings.IsSelected(third) && !settings.IsSelected("new"), "Single selected the wrong screens");
+            settings.ToggleScreen(first, new[] { first, second }); // Third display is unplugged during the edit.
+            settings.Save();
+            var restored = new Preferences(file);
+            restored.Load();
+            Check(restored.IsSelected(first) && !restored.IsSelected(second) && restored.IsSelected(third)
+                && !restored.IsSelected("new") && restored.Paused, "Lost paused checklist or disconnected target");
+            string[] oldKeys = { "mode", "allOn", "singleId", "pin" };
+            Check(!File.ReadAllLines(file).Any(line => oldKeys.Contains(line.Split('=')[0])),
+                "Old mode keys found in a newly saved settings file");
+        });
+    }
+
+    private static void MigrateLegacyFocusAndReference()
     {
         WithSettingsFile(delegate(string file)
         {
             var settings = new Preferences(file);
             settings.Load();
-            if (settings.Mode != ShadeMode.Focus || settings.AllOn || settings.DelayMs != 0)
-                throw new Exception("New installations must use immediate focus mode");
-
-            File.WriteAllLines(file, new[] { "delayMs=5000", "pin=B", "pin=C" });
+            Check(settings.IsSelected("A") && settings.IsSelected("new") && !settings.Paused
+                && settings.DelayMs == 0, "New installs must use immediate shading on all screens");
+            File.WriteAllLines(file, new[] { "mode=Focus", "singleId=C", "pin=B" });
             settings.Load();
-            if (settings.Mode != ShadeMode.Reference || !settings.CanShade("A")
-                || settings.CanShade("b") || settings.CanShade("C") || settings.DelayMs != 5000)
-                throw new Exception("Legacy pins or delay lost during migration");
-            settings.Save();
-            var migrated = new Preferences(file);
-            migrated.Load();
-            if (migrated.Mode != ShadeMode.Reference || !migrated.Pins.SetEquals(new[] { "B", "C" }))
-                throw new Exception("Migrated reference mode did not survive restart");
+            Check(new[] { "A", "B", "C", "new" }.All(settings.IsSelected), "Focus inherited dormant selections");
 
-            File.WriteAllText(file, "delayMs=1000");
+            foreach (string mode in new[] { "Reference", "2", "unknown", "99", "", null })
+            {
+                var legacy = new List<string> { "pin=B", "singleId=A" };
+                if (mode != null) legacy.Add("mode=" + mode);
+                File.WriteAllLines(file, legacy);
+                settings.Load();
+                settings.Save();
+                settings.Load();
+                Check(settings.IsSelected("A") && !settings.IsSelected("b")
+                    && settings.IsSelected("C") && settings.IsSelected("new"), "Legacy exclusions lost");
+                settings.ToggleScreen("C", new[] { "A", "B", "C" });
+                Check(settings.IsSelected("A") && !settings.IsSelected("B") && !settings.IsSelected("C")
+                    && !settings.IsSelected("new"), "Edited reference checklist included a new screen");
+            }
+            File.WriteAllLines(file, new[] { "mode=1", "mode=bad", "singleId=A", "pin=B" });
             settings.Load();
-            if (settings.Mode != ShadeMode.Focus || !settings.CanShade("B") || settings.DelayMs != 1000)
-                throw new Exception("Legacy settings without pins must use focus mode");
+            Check(settings.IsSelected("A") && !settings.IsSelected("C") && !settings.IsSelected("new"),
+                "Numeric single mode or the last valid mode was not preserved");
+            File.WriteAllLines(file, new[] { "mode=0", "pin=C" });
+            settings.Load();
+            Check(settings.IsSelected("C"), "Numeric focus mode inherited stale pins");
         });
     }
 
-    private static void PersistModeAndInactiveSelections()
+    private static void PersistEmptySelectionAndPause()
     {
         WithSettingsFile(delegate(string file)
         {
-            var saved = new Preferences(file) { DelayMs = 3000, AllOn = true, SingleId = "C" };
-            saved.Pins.Add("A");
-            saved.Pins.Add("B");
-            foreach (ShadeMode mode in new[] { ShadeMode.Focus, ShadeMode.Single, ShadeMode.Reference })
-            {
-                saved.Mode = mode;
-                saved.Save();
-                var restored = new Preferences(file);
-                restored.Load();
-                if (restored.Mode != mode || !restored.AllOn || restored.DelayMs != 3000
-                    || restored.SingleId != "C" || !restored.Pins.SetEquals(saved.Pins)
-                    || restored.CanShade("C"))
-                    throw new Exception("Round trip lost settings for " + mode);
-            }
-            saved.AllOn = false;
+            var saved = new Preferences(file) { DelayMs = 3000, Paused = true };
+            string[] connected = { "A", "B", "C" };
+            foreach (string id in connected) saved.ToggleScreen(id, connected);
             saved.Save();
-            var enabled = new Preferences(file);
-            enabled.Load();
-            if (enabled.AllOn || enabled.CanShade("A") || !enabled.CanShade("C"))
-                throw new Exception("Restoring from all-on failed to persist");
+            var restored = new Preferences(file);
+            restored.Load();
+            Check(restored.Paused && restored.DelayMs == 3000 && !connected.Any(restored.IsSelected)
+                && !restored.IsSelected("D"), "Empty checklist did not survive restart");
+            restored.ToggleScreen("a", connected);
+            Check(restored.IsSelected("A") && restored.Paused, "Paused state obscured the user's selection");
+            restored.Paused = false;
+            restored.Save();
+            restored.Load();
+            Check(!restored.Paused && restored.IsSelected("A") && !restored.IsSelected("B")
+                && !restored.IsSelected("C") && !restored.IsSelected("D"), "Resuming changed the checklist");
         });
     }
 
     private static int Main()
     {
-        var cases = new Action[] { CrossingScreens, PinAndUnpin, PauseAndRecoverPointer,
-            DisconnectAndReconnect, ChangeDelay, WakeForEachDeadline, SwitchModesAndRestore,
-            SingleTargetDisconnected, MigrateLegacySettings, PersistModeAndInactiveSelections };
+        var cases = new Action[] { CrossingScreens, DeselectAndReselect, PauseAndRecoverPointer,
+            DisconnectAndReconnect, ChangeDelay, WakeForEachDeadline, SelectedScreensSurviveReconnect,
+            MigrateLegacySingle, MigrateLegacyFocusAndReference, PersistEmptySelectionAndPause };
         foreach (Action test in cases)
         {
             try { test(); }

@@ -12,7 +12,7 @@ namespace MonitorShade
 
         // nowMs is the caller's monotonic clock. Return the complete set to cover this tick.
         public HashSet<string> Update(IEnumerable<string> connectedIds, string activeId,
-            ISet<string> pinned, bool paused, long nowMs, int delayMs)
+            ISet<string> selected, bool paused, long nowMs, int delayMs)
         {
             NextChangeMs = long.MaxValue;
             var covered = new HashSet<string>(DisplayIds);
@@ -28,7 +28,7 @@ namespace MonitorShade
 
             foreach (string id in connected)
             {
-                if (DisplayIds.Equals(id, activeId) || pinned.Contains(id))
+                if (DisplayIds.Equals(id, activeId) || !selected.Contains(id))
                 {
                     inactiveSince.Remove(id);
                     continue;

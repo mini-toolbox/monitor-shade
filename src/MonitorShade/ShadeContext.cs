@@ -21,7 +21,7 @@ namespace MonitorShade
         private readonly Dictionary<string, BlackOverlay> overlays =
             new Dictionary<string, BlackOverlay>(StringComparer.OrdinalIgnoreCase);
         private List<DisplayInfo> displays = new List<DisplayInfo>();
-        private readonly HashSet<string> keepVisible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private ShadePolicy policy = new ShadePolicy();
         private string lastActive;
         private long nextDisplayCheck;
@@ -31,7 +31,7 @@ namespace MonitorShade
         public ShadeContext()
         {
             settings.Load();
-            tray = new TrayControls(ToggleAllOn, SetDelay, SelectMode, TogglePin, ExitThread);
+            tray = new TrayControls(TogglePause, SetDelay, ToggleScreen, ExitThread);
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
             timer.Tick += delegate { Refresh(false); };
             timer.Interval = 32;
@@ -79,16 +79,17 @@ namespace MonitorShade
 
             if (force)
             {
-                keepVisible.Clear();
+                selected.Clear();
                 foreach (DisplayInfo display in displays)
-                    if (!settings.CanShade(display.Id)) keepVisible.Add(display.Id);
+                    if (settings.IsSelected(display.Id)) selected.Add(display.Id);
                 tray.Update(settings, displays);
-                timer.Interval = settings.AllOn || displays.Count < 2 ? 250 : 32;
             }
 
+            bool watchPointer = !settings.Paused && selected.Count > 0 && displays.Count > 1;
+            if (force) timer.Interval = watchPointer ? 32 : 250;
             string active = null;
             Point pointer;
-            if (!settings.AllOn && displays.Count > 1 && DesktopDisplays.TryGetPointer(out pointer))
+            if (watchPointer && DesktopDisplays.TryGetPointer(out pointer))
             {
                 foreach (DisplayInfo display in displays)
                 {
@@ -99,8 +100,8 @@ namespace MonitorShade
             }
             if (!force && active == lastActive && now < policy.NextChangeMs) return;
             lastActive = active;
-            var cover = policy.Update(displays.Select(display => display.Id), active, keepVisible,
-                settings.AllOn, now, settings.DelayMs);
+            var cover = policy.Update(displays.Select(display => display.Id), active, selected,
+                settings.Paused, now, settings.DelayMs);
 
             // Reveal the destination before showing a cover on the screen just left.
             foreach (var pair in overlays)
@@ -118,39 +119,22 @@ namespace MonitorShade
             }
         }
 
-        private void ToggleAllOn()
+        private void TogglePause()
         {
-            settings.AllOn = !settings.AllOn;
+            settings.Paused = !settings.Paused;
             ApplyAndSave();
         }
 
-        private void SelectMode(ShadeMode mode, string id)
+        private void ToggleScreen(string id)
         {
-            if (mode == ShadeMode.Single)
-            {
-                if (!displays.Any(display => string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))) return;
-                settings.SingleId = id;
-            }
-            settings.Mode = mode;
-            settings.AllOn = false;
+            if (!displays.Any(display => string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))) return;
+            settings.ToggleScreen(id, displays.Select(display => display.Id));
             ApplyAndSave();
         }
 
         private void SetDelay(int delayMs)
         {
             settings.DelayMs = delayMs;
-            ApplyAndSave();
-        }
-
-        private void TogglePin(string id)
-        {
-            if (!settings.Pins.Remove(id))
-            {
-                if (!displays.Any(display => string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))) return;
-                settings.Pins.Add(id);
-            }
-            settings.Mode = ShadeMode.Reference;
-            settings.AllOn = false;
             ApplyAndSave();
         }
 
