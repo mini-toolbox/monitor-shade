@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -60,6 +61,10 @@ namespace MonitorShade
             }
             menu.Items.Add(delayMenu);
             iconMenu = new ToolStripMenuItem("托盘图标");
+            AddIconChoice("轻合眼睑", IconStyle.Blink, setIconStyle);
+            AddIconChoice("屏幕滑盖", IconStyle.PrivacyCover, setIconStyle);
+            AddIconChoice("斜杠隐私眼", IconStyle.HiddenEye, setIconStyle);
+            iconMenu.DropDownItems.Add(new ToolStripSeparator());
             AddIconChoice("月牙光标", IconStyle.MoonPointer, setIconStyle);
             AddIconChoice("聚光台灯", IconStyle.DeskLamp, setIconStyle);
             AddIconChoice("百叶窗", IconStyle.Shutters, setIconStyle);
@@ -129,7 +134,7 @@ namespace MonitorShade
 
             foreach (KeyValuePair<int, ToolStripMenuItem> choice in delayChoices)
                 choice.Value.Checked = choice.Key == settings.DelayMs;
-            foreach (ToolStripMenuItem choice in iconMenu.DropDownItems)
+            foreach (ToolStripMenuItem choice in iconMenu.DropDownItems.OfType<ToolStripMenuItem>())
                 choice.Checked = (IconStyle)choice.Tag == settings.IconStyle;
         }
 

@@ -1,4 +1,10 @@
-/win32icon:src\MonitorShade\Icons\MoonPointer.active.ico
+/win32icon:src\MonitorShade\Icons\Blink.active.ico
+/resource:src\MonitorShade\Icons\Blink.active.ico,MonitorShade.Icons.Blink.active.ico
+/resource:src\MonitorShade\Icons\Blink.allon.ico,MonitorShade.Icons.Blink.allon.ico
+/resource:src\MonitorShade\Icons\PrivacyCover.active.ico,MonitorShade.Icons.PrivacyCover.active.ico
+/resource:src\MonitorShade\Icons\PrivacyCover.allon.ico,MonitorShade.Icons.PrivacyCover.allon.ico
+/resource:src\MonitorShade\Icons\HiddenEye.active.ico,MonitorShade.Icons.HiddenEye.active.ico
+/resource:src\MonitorShade\Icons\HiddenEye.allon.ico,MonitorShade.Icons.HiddenEye.allon.ico
 /resource:src\MonitorShade\Icons\MoonPointer.active.ico,MonitorShade.Icons.MoonPointer.active.ico
 /resource:src\MonitorShade\Icons\MoonPointer.allon.ico,MonitorShade.Icons.MoonPointer.allon.ico
 /resource:src\MonitorShade\Icons\DeskLamp.active.ico,MonitorShade.Icons.DeskLamp.active.ico

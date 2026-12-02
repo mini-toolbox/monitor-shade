@@ -1,4 +1,4 @@
-"""Rebuild the six Windows icons from their SVG masters.
+"""Rebuild the Windows icons for automatic shading and all screens on.
 
 Developer setup (Python 3.10+):
     python -m pip install resvg-py==0.5.0 Pillow==12.3.0
@@ -17,9 +17,12 @@ DESIGN = Path(__file__).resolve().parent
 DESTINATION = DESIGN.parent / "src" / "MonitorShade" / "Icons"
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 MASTERS = {
-    "MoonPointer": "1-moon-pointer.svg",
-    "DeskLamp": "2-desk-lamp.svg",
-    "Shutters": "3-shutters.svg",
+    "MoonPointer": ("candidates/1-moon-pointer.svg", "all-on/MoonPointer.svg"),
+    "DeskLamp": ("candidates/2-desk-lamp.svg", "all-on/DeskLamp.svg"),
+    "Shutters": ("candidates/3-shutters.svg", "all-on/Shutters.svg"),
+    "Blink": ("proposals/privacy/1-blink-auto.svg", "proposals/privacy/1-blink-on.svg"),
+    "PrivacyCover": ("proposals/privacy/2-cover-auto.svg", "proposals/privacy/2-cover-on.svg"),
+    "HiddenEye": ("proposals/privacy/3-hide-auto.svg", "proposals/privacy/3-hide-on.svg"),
 }
 
 
@@ -71,14 +74,15 @@ def make_icon(source):
 
 def main():
     icons = {}
-    for name, filename in MASTERS.items():
-        icons[f"{name}.active.ico"] = make_icon(DESIGN / "candidates" / filename)
-        icons[f"{name}.allon.ico"] = make_icon(DESIGN / "all-on" / f"{name}.svg")
+    for name, (active_svg, all_on_svg) in MASTERS.items():
+        icons[f"{name}.active.ico"] = make_icon(DESIGN / active_svg)
+        icons[f"{name}.allon.ico"] = make_icon(DESIGN / all_on_svg)
 
     DESTINATION.mkdir(parents=True, exist_ok=True)
     for filename, data in icons.items():
         path = DESTINATION / filename
-        path.write_bytes(data)
+        if not path.exists() or path.read_bytes() != data:
+            path.write_bytes(data)
         print(path.relative_to(DESIGN.parent))
 
 
