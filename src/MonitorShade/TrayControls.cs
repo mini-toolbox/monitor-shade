@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -22,6 +24,8 @@ namespace MonitorShade
         private readonly Dictionary<int, ToolStripMenuItem> delayChoices =
             new Dictionary<int, ToolStripMenuItem>();
         private readonly Action<ShadeScope, string> selectScope;
+        private const string ProjectUrl = "https://github.com/mini-toolbox/monitor-shade";
+        private const string AutoShadeHint = "鼠标移出后变黑，移回即亮。";
         private const string DisplayPrefix = @"\\.\DISPLAY";
         private bool disposed;
 
@@ -29,8 +33,10 @@ namespace MonitorShade
         {
             this.selectScope = selectScope;
             menu = new ContextMenuStrip();
+            menu.Items.Add(CreateAboutMenu());
+            menu.Items.Add(new ToolStripSeparator());
 
-            autoMenu = new ToolStripMenuItem("鼠标离开后自动遮黑");
+            autoMenu = new ToolStripMenuItem("自动遮黑") { ToolTipText = AutoShadeHint };
             allScreensItem = new ToolStripMenuItem("所有屏幕");
             allScreensItem.Click += delegate { selectScope(ShadeScope.All, null); };
             autoMenu.DropDownItems.Add(allScreensItem);
@@ -54,6 +60,26 @@ namespace MonitorShade
             menu.Items.Add(delayMenu);
             menu.Items.Add("退出", null, delegate { exit(); });
             trayIcon = new NotifyIcon { ContextMenuStrip = menu, Text = "随鼠遮屏" };
+        }
+
+        private static ToolStripMenuItem CreateAboutMenu()
+        {
+            var about = new ToolStripMenuItem("关于");
+            about.DropDownItems.Add(new ToolStripLabel("随鼠遮屏 · MonitorShade"));
+            about.DropDownItems.Add(new ToolStripLabel("鼠标离开所选屏幕时自动遮黑，移回即亮。"));
+            about.DropDownItems.Add(new ToolStripSeparator());
+            var version = typeof(TrayControls).Assembly.GetName().Version;
+            about.DropDownItems.Add(new ToolStripLabel("版本 " + version.ToString(3)));
+            about.DropDownItems.Add(ProjectUrl, null, delegate
+            {
+                try { Process.Start(new ProcessStartInfo(ProjectUrl) { UseShellExecute = true }); }
+                catch (Win32Exception)
+                {
+                    MessageBox.Show("请在浏览器中打开：\n" + ProjectUrl, "随鼠遮屏",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            });
+            return about;
         }
 
         public void Update(Preferences settings, IList<DisplayInfo> displays)
@@ -87,9 +113,10 @@ namespace MonitorShade
             string status = alwaysOnItem.Checked ? "全部常亮" : "自动遮黑 · 所有屏幕";
             if (selected != null)
                 status = "自动遮黑 · " + ScreenName(selected) + (offline ? "（已断开）" : "");
-            string tip = "随鼠遮屏 · " + status;
+            string hint = alwaysOnItem.Checked || offline ? "" : "\n" + AutoShadeHint;
+            string tip = "随鼠遮屏 · " + status + hint;
             // NotifyIcon.Text accepts up to 63 UTF-16 code units on .NET Framework.
-            if (tip.Length > 63) tip = "随鼠遮屏 · 自动遮黑 · 指定屏幕" + (offline ? "（已断开）" : "");
+            if (tip.Length > 63) tip = "随鼠遮屏 · 自动遮黑 · 指定屏幕" + (offline ? "（已断开）" : "") + hint;
             UpdateIcon();
             trayIcon.Text = tip;
             if (!trayIcon.Visible) trayIcon.Visible = true;
