@@ -20,7 +20,7 @@ namespace MonitorShade
             {
                 if (!firstInstance)
                 {
-                    MessageBox.Show("工具已经在运行。右击任务栏通知区域的显示器图标即可设置。",
+                    MessageBox.Show("工具已经在运行。右击任务栏通知区域的“随鼠遮屏”图标即可设置。",
                         "随鼠遮屏", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return 0;
                 }

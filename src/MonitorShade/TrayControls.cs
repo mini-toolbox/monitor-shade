@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -9,13 +10,14 @@ namespace MonitorShade
     internal sealed class TrayControls : IDisposable
     {
         private readonly NotifyIcon trayIcon;
-        private readonly Icon activeIcon;
-        private readonly Icon pausedIcon;
+        private readonly Dictionary<Tuple<string, Size>, IconAsset> iconCache =
+            new Dictionary<Tuple<string, Size>, IconAsset>();
         private readonly ContextMenuStrip menu;
         private readonly ToolStripMenuItem focusItem;
         private readonly ToolStripMenuItem singleMenu;
         private readonly ToolStripMenuItem referenceMenu;
         private readonly ToolStripMenuItem allOnItem;
+        private readonly ToolStripMenuItem iconMenu;
         private readonly Dictionary<int, ToolStripMenuItem> delayChoices =
             new Dictionary<int, ToolStripMenuItem>();
         private readonly HotkeyWindow hotkey;
@@ -26,7 +28,7 @@ namespace MonitorShade
         private bool disposed;
 
         public TrayControls(Action toggleAllOn, Action<int> changeDelayMs, Action<ShadeMode, string> selectMode,
-            Action<string> togglePin, Action exit)
+            Action<string> togglePin, Action<IconStyle> setIconStyle, Action exit)
         {
             this.selectMode = selectMode;
             this.togglePin = togglePin;
@@ -57,20 +59,28 @@ namespace MonitorShade
                 delayMenu.DropDownItems.Add(choice);
             }
             menu.Items.Add(delayMenu);
+            iconMenu = new ToolStripMenuItem("托盘图标");
+            AddIconChoice("月牙光标", IconStyle.MoonPointer, setIconStyle);
+            AddIconChoice("聚光台灯", IconStyle.DeskLamp, setIconStyle);
+            AddIconChoice("百叶窗", IconStyle.Shutters, setIconStyle);
+            menu.Items.Add(iconMenu);
             menu.Items.Add("退出", null, delegate { exit(); });
 
-            activeIcon = DrawMonitorIcon(false);
-            pausedIcon = DrawMonitorIcon(true);
             trayIcon = new NotifyIcon();
             trayIcon.ContextMenuStrip = menu;
-            trayIcon.Icon = activeIcon;
             trayIcon.Text = "随鼠遮屏";
             trayIcon.MouseDoubleClick += delegate(object sender, MouseEventArgs args)
             {
                 if (args.Button == MouseButtons.Left)
                     toggleAllOn();
             };
-            trayIcon.Visible = true;
+        }
+
+        private void AddIconChoice(string label, IconStyle style, Action<IconStyle> setIconStyle)
+        {
+            var item = new ToolStripMenuItem(label) { Tag = style };
+            item.Click += delegate { setIconStyle(style); };
+            iconMenu.DropDownItems.Add(item);
         }
 
         private ToolStripMenuItem CreateDisplayMenu(string text, Action<ToolStripItemCollection> populate)
@@ -106,7 +116,7 @@ namespace MonitorShade
 
             bool missingTarget = !string.IsNullOrEmpty(settings.SingleId) && !IsConnected(settings.SingleId);
             singleMenu.Text = missingTarget && singleMenu.Checked ? "单屏防护（目标已断开）" : "单屏防护";
-            trayIcon.Icon = settings.AllOn ? pausedIcon : activeIcon;
+            UpdateIcon(settings.IconStyle, settings.AllOn);
             string scene = "专注";
             if (settings.AllOn)
                 scene = allOnItem.Text;
@@ -115,9 +125,12 @@ namespace MonitorShade
             else if (referenceMenu.Checked)
                 scene = "对照办公";
             trayIcon.Text = "随鼠遮屏 · " + scene;
+            if (!trayIcon.Visible) trayIcon.Visible = true;
 
             foreach (KeyValuePair<int, ToolStripMenuItem> choice in delayChoices)
                 choice.Value.Checked = choice.Key == settings.DelayMs;
+            foreach (ToolStripMenuItem choice in iconMenu.DropDownItems)
+                choice.Checked = (IconStyle)choice.Tag == settings.IconStyle;
         }
 
         private bool IsConnected(string id)
@@ -184,37 +197,68 @@ namespace MonitorShade
                 items.Add(new ToolStripMenuItem("未检测到屏幕") { Enabled = false });
         }
 
-        private static Icon DrawMonitorIcon(bool paused)
+        private void UpdateIcon(IconStyle style, bool allOn)
         {
-            using (Bitmap bitmap = new Bitmap(32, 32))
-            using (Graphics graphics = Graphics.FromImage(bitmap))
-            using (Brush panel = new SolidBrush(paused ? Color.FromArgb(108, 116, 124) : Color.FromArgb(21, 112, 93)))
+            string name = "MonitorShade.Icons." + style + (allOn ? ".allon.ico" : ".active.ico");
+            Size size = TaskbarIconSize();
+            var key = Tuple.Create(name, size);
+            IconAsset asset;
+            if (!iconCache.TryGetValue(key, out asset))
             {
-                graphics.Clear(Color.Transparent);
-                graphics.FillRectangle(Brushes.WhiteSmoke, 1, 4, 30, 21);
-                graphics.FillRectangle(panel, 3, 6, 26, 17);
-                graphics.FillRectangle(Brushes.WhiteSmoke, 14, 25, 4, 3);
-                graphics.FillRectangle(Brushes.WhiteSmoke, 8, 28, 16, 2);
-                if (paused)
-                {
-                    graphics.FillRectangle(Brushes.WhiteSmoke, 12, 10, 3, 9);
-                    graphics.FillRectangle(Brushes.WhiteSmoke, 17, 10, 3, 9);
-                }
-                IntPtr handle = bitmap.GetHicon();
-                try
-                {
-                    using (Icon temporary = Icon.FromHandle(handle))
-                        return (Icon)temporary.Clone();
-                }
-                finally
-                {
-                    DestroyIcon(handle);
-                }
+                asset = new IconAsset(name, size);
+                iconCache.Add(key, asset);
             }
+            if (trayIcon.Icon != asset.Icon) trayIcon.Icon = asset.Icon;
         }
 
+        private static Size TaskbarIconSize()
+        {
+            IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+            if (taskbar != IntPtr.Zero)
+            {
+                try
+                {
+                    uint dpi = GetDpiForWindow(taskbar);
+                    if (dpi != 0)
+                    {
+                        int width = GetSystemMetricsForDpi(49, dpi);  // SM_CXSMICON
+                        int height = GetSystemMetricsForDpi(50, dpi); // SM_CYSMICON
+                        if (width > 0 && height > 0) return new Size(width, height);
+                    }
+                }
+                catch (EntryPointNotFoundException) { /* Windows versions before 10 1607. */ }
+            }
+            return SystemInformation.SmallIconSize;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string windowName);
+
         [DllImport("user32.dll")]
-        private static extern bool DestroyIcon(IntPtr icon);
+        private static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+        private sealed class IconAsset : IDisposable
+        {
+            private readonly Stream stream;
+            public Icon Icon { get; private set; }
+
+            public IconAsset(string name, Size size)
+            {
+                stream = typeof(TrayControls).Assembly.GetManifestResourceStream(name);
+                if (stream == null) throw new InvalidOperationException("缺少托盘图标资源 " + name);
+                try { Icon = new Icon(stream, size); }
+                catch { stream.Dispose(); throw; }
+            }
+
+            public void Dispose()
+            {
+                Icon.Dispose();
+                stream.Dispose();
+            }
+        }
 
         public void Dispose()
         {
@@ -225,8 +269,8 @@ namespace MonitorShade
             trayIcon.Visible = false;
             trayIcon.Dispose();
             menu.Dispose();
-            activeIcon.Dispose();
-            pausedIcon.Dispose();
+            foreach (IconAsset asset in iconCache.Values) asset.Dispose();
+            iconCache.Clear();
         }
 
         private sealed class HotkeyWindow : NativeWindow, IDisposable

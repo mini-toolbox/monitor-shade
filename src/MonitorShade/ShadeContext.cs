@@ -31,7 +31,7 @@ namespace MonitorShade
         public ShadeContext()
         {
             settings.Load();
-            tray = new TrayControls(ToggleAllOn, SetDelay, SelectMode, TogglePin, ExitThread);
+            tray = new TrayControls(ToggleAllOn, SetDelay, SelectMode, TogglePin, SetIconStyle, ExitThread);
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
             timer.Tick += delegate { Refresh(false); };
             timer.Interval = 32;
@@ -70,10 +70,11 @@ namespace MonitorShade
         private void Refresh(bool force)
         {
             long now = clock.ElapsedMilliseconds;
-            if (Interlocked.Exchange(ref displayChangePending, 0) != 0 || now >= nextDisplayCheck)
+            bool displayChanged = Interlocked.Exchange(ref displayChangePending, 0) != 0;
+            if (displayChanged || now >= nextDisplayCheck)
             {
                 nextDisplayCheck = now + 1000;
-                if (ReadDisplays()) force = true;
+                if (ReadDisplays() || displayChanged) force = true;
             }
 
             if (force)
@@ -138,6 +139,13 @@ namespace MonitorShade
         private void SetDelay(int delayMs)
         {
             settings.DelayMs = delayMs;
+            ApplyAndSave();
+        }
+
+        private void SetIconStyle(IconStyle style)
+        {
+            if (settings.IconStyle == style) return;
+            settings.IconStyle = style;
             ApplyAndSave();
         }
 

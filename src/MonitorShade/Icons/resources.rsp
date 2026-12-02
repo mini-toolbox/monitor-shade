@@ -1,0 +1,7 @@
+/win32icon:src\MonitorShade\Icons\MoonPointer.active.ico
+/resource:src\MonitorShade\Icons\MoonPointer.active.ico,MonitorShade.Icons.MoonPointer.active.ico
+/resource:src\MonitorShade\Icons\MoonPointer.allon.ico,MonitorShade.Icons.MoonPointer.allon.ico
+/resource:src\MonitorShade\Icons\DeskLamp.active.ico,MonitorShade.Icons.DeskLamp.active.ico
+/resource:src\MonitorShade\Icons\DeskLamp.allon.ico,MonitorShade.Icons.DeskLamp.allon.ico
+/resource:src\MonitorShade\Icons\Shutters.active.ico,MonitorShade.Icons.Shutters.active.ico
+/resource:src\MonitorShade\Icons\Shutters.allon.ico,MonitorShade.Icons.Shutters.allon.ico

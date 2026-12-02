@@ -13,7 +13,7 @@ if not "%~1"=="" if /i not "%~1"=="test" (
 )
 if not exist dist mkdir dist
 if errorlevel 1 goto fail
-"%csc%" %common% /target:winexe /out:dist\MonitorShade.exe /win32manifest:src\MonitorShade\MonitorShade.manifest /reference:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll src\MonitorShade\*.cs
+"%csc%" %common% /target:winexe /out:dist\MonitorShade.exe /win32manifest:src\MonitorShade\MonitorShade.manifest @src\MonitorShade\Icons\resources.rsp /reference:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll src\MonitorShade\*.cs
 if errorlevel 1 goto fail
 echo Built "%CD%\dist\MonitorShade.exe"
 if /i not "%~1"=="test" goto done
