@@ -6,7 +6,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("MonitorShade")]
 [assembly: AssemblyDescription("跟随鼠标，遮黑闲置显示器")]
 [assembly: AssemblyProduct("Mini Toolbox")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace MonitorShade
 {

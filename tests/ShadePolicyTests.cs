@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using MonitorShade;
 
@@ -10,7 +9,7 @@ internal static class ShadePolicyTests
     {
         private readonly ShadePolicy policy = new ShadePolicy();
         public string[] Connected = { "A", "B", "C" };
-        public readonly Preferences Settings = new Preferences(null) { DelayMs = 1000 };
+        public readonly Preferences Settings = new Preferences() { DelayMs = 1000 };
         public long NextChange { get { return policy.NextChangeMs; } }
 
         public void Expect(long now, string active, params string[] expected)
@@ -129,126 +128,20 @@ internal static class ShadePolicyTests
         d.Expect(7, "E", "A", "B", "C", "D");
     }
 
-    private static void WithSettingsFile(Action<string> test)
+    private static void NewSessionStartsWithDefaults()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "MonitorShadeTests-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        string file = Path.Combine(directory, "settings.txt");
-        try { test(file); }
-        finally
-        {
-            File.Delete(file);
-            File.Delete(file + ".tmp");
-            Directory.Delete(directory);
-        }
-    }
-
-    private static void Check(bool condition, string message)
-    {
-        if (!condition) throw new Exception(message);
-    }
-
-    private static readonly string[] Three = { @"\\.\DISPLAY1", @"\\.\DISPLAY2", @"\\.\DISPLAY3" };
-
-    private static void MigrateChecklist()
-    {
-        WithSettingsFile(delegate(string file)
-        {
-            string first = Three[0], second = Three[1], third = Three[2];
-            File.WriteAllLines(file, new[] { "delayMs=5000", "paused=false", "defaultSelected=false", "selected=" + third });
-            var settings = new Preferences(file);
-            settings.Load(new[] { first, second });
-            Check(settings.Scope == ShadeScope.Single && settings.ScreenId == third && settings.IsSelected(third)
-                && !settings.IsSelected(first) && settings.DelayMs == 5000, "Unplugged display 3 or delay lost");
-
-            File.WriteAllLines(file, new[] { "defaultSelected=false", "selected=" + first, "selected=" + second });
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.AlwaysOn, "A partial multi-selection started shading extra screens");
-            File.AppendAllLines(file, new[] { "selected=" + third });
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.All && settings.IsSelected("new"), "Complete checklist did not migrate to All");
-            File.AppendAllLines(file, new[] { "paused=true" });
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.AlwaysOn, "Pause did not take precedence over selected IDs");
-
-            File.WriteAllText(file, "defaultSelected=false");
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.AlwaysOn, "Empty checklist started shading screens");
-            File.WriteAllText(file, "defaultSelected=true");
-            settings.Load(new string[0]);
-            Check(settings.Scope == ShadeScope.All && settings.IsSelected("new"), "Unconditional All depended on connected screens");
-            File.WriteAllLines(file, new[] { "defaultSelected=true", "excluded=" + first, "excluded=" + second });
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.Single && settings.ScreenId == third, "Exclusions failed to migrate to single");
-        });
-    }
-
-    private static void MigrateLegacyModes()
-    {
-        WithSettingsFile(delegate(string file)
-        {
-            var settings = new Preferences(file);
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.All && settings.IsSelected("new")
-                && settings.DelayMs == 0, "New installs must use immediate shading on all screens");
-            foreach (string mode in new[] { "Focus", "0" })
-            {
-                File.WriteAllLines(file, new[] { "mode=" + mode, "singleId=" + Three[2], "pin=" + Three[1] });
-                settings.Load(new string[0]);
-                Check(settings.Scope == ShadeScope.All, "Focus inherited inactive pins");
-            }
-            foreach (string mode in new[] { "Single", "1" })
-            {
-                File.WriteAllLines(file, new[] { "mode=" + mode, "mode=bad", "delayMs=3000", "singleId=" + Three[2],
-                    "pin=" + Three[0], "pin=" + Three[1] });
-                settings.Load(new string[0]);
-                Check(settings.Scope == ShadeScope.Single && settings.ScreenId == Three[2] && settings.DelayMs == 3000,
-                    "Legacy single-screen target or delay lost");
-            }
-            foreach (string mode in new[] { "Reference", "2", "unknown", "99", "", null })
-            {
-                var legacy = new List<string> { "pin=" + Three[0], "pin=" + Three[1], "singleId=" + Three[0] };
-                if (mode != null) legacy.Add("mode=" + mode);
-                File.WriteAllLines(file, legacy);
-                settings.Load(Three);
-                Check(settings.Scope == ShadeScope.Single && settings.ScreenId == Three[2], "Legacy exclusions lost");
-            }
-            File.WriteAllLines(file, new[] { "mode=Reference", "pin=" + Three[2] });
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.AlwaysOn, "Reference with two eligible screens widened to All");
-            settings.Load(new[] { Three[0], Three[1] });
-            Check(settings.Scope == ShadeScope.AlwaysOn, "Disconnected always-on screen would be shaded on reconnect");
-            File.WriteAllLines(file, new[] { "mode=Single", "singleId=" + Three[2], "allOn=true" });
-            settings.Load(Three);
-            Check(settings.Scope == ShadeScope.AlwaysOn, "Legacy all-on did not win over mode");
-        });
-    }
-
-    private static void PersistOnlyActiveScope()
-    {
-        WithSettingsFile(delegate(string file)
-        {
-            var saved = new Preferences(file) { DelayMs = 3000, ScreenId = Three[2] };
-            foreach (ShadeScope scope in new[] { ShadeScope.Single, ShadeScope.All, ShadeScope.AlwaysOn })
-            {
-                saved.Scope = scope;
-                saved.Save();
-                var expected = new HashSet<string> { "scope=" + scope, "delayMs=3000" };
-                if (scope == ShadeScope.Single) expected.Add("screenId=" + Three[2]);
-                Check(expected.SetEquals(File.ReadAllLines(file)), "Saved inactive or obsolete fields");
-                var restored = new Preferences(file);
-                restored.Load(new string[0]);
-                Check(restored.Scope == scope && restored.DelayMs == 3000, "Scope or delay changed on restart");
-                Check(restored.ScreenId == (scope == ShadeScope.Single ? Three[2] : null), "Wrong restored target ID");
-            }
-        });
+        var first = new Preferences { Scope = ShadeScope.Single, ScreenId = "C", DelayMs = 5000 };
+        var second = new Preferences();
+        if (second.Scope != ShadeScope.All || second.ScreenId != null || second.DelayMs != 0
+            || !second.IsSelected("A") || !first.IsSelected("C"))
+            throw new Exception("A new session did not start with immediate shading on all screens");
     }
 
     private static int Main()
     {
         var cases = new Action[] { CrossingScreens, SingleAndAllRespectDelay, PauseAndRecoverPointer,
             DisconnectAndReconnect, ChangeDelay, WakeForEachDeadline, SingleSurvivesReconnectAndAllIncludesNewScreens,
-            MigrateChecklist, MigrateLegacyModes, PersistOnlyActiveScope };
+            NewSessionStartsWithDefaults };
         foreach (Action test in cases)
         {
             try { test(); }

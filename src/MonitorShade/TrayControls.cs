@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -38,7 +37,7 @@ namespace MonitorShade
             allScreensItem = new ToolStripMenuItem("所有屏幕");
             allScreensItem.Click += delegate { selectScope(ShadeScope.All, null); };
             autoMenu.DropDownItems.Add(allScreensItem);
-            autoMenu.DropDownOpening += delegate { ArrangeScreenItems(); };
+            autoMenu.DropDownOpening += delegate { RemoveUnavailableScreenItems(); };
             menu.Items.Add(autoMenu);
 
             alwaysOnItem = new ToolStripMenuItem("全部常亮");
@@ -128,14 +127,20 @@ namespace MonitorShade
             if (screenItems.TryGetValue(id, out item)) return item;
             item = new ToolStripMenuItem { Tag = id };
             item.Click += delegate { if (connected.Contains(id)) selectScope(ShadeScope.Single, id); };
+            int number = ScreenNumber(id);
+            int index = screenItems.Keys.Count(existingId =>
+            {
+                int existingNumber = ScreenNumber(existingId);
+                return existingNumber < number || (existingNumber == number
+                    && StringComparer.OrdinalIgnoreCase.Compare(existingId, id) < 0);
+            });
             screenItems.Add(id, item);
-            autoMenu.DropDownItems.Insert(autoMenu.DropDownItems.IndexOf(allScreensItem), item);
+            autoMenu.DropDownItems.Insert(index, item);
             return item;
         }
 
-        // Keep a menu item alive during its own click. Prune stale rows only when
-        // the submenu opens again, then place each screen in Windows display order.
-        private void ArrangeScreenItems()
+        // Keep a menu item alive during its own click and prune stale rows on reopening.
+        private void RemoveUnavailableScreenItems()
         {
             ToolStripItemCollection items = autoMenu.DropDownItems;
             foreach (var pair in screenItems.Where(pair => !pair.Value.Available).ToArray())
@@ -143,17 +148,6 @@ namespace MonitorShade
                 items.Remove(pair.Value);
                 screenItems.Remove(pair.Key);
                 pair.Value.Dispose();
-            }
-            int index = 0;
-            foreach (var pair in screenItems.OrderBy(pair => ScreenNumber(pair.Key))
-                .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
-            {
-                if (items[index] != pair.Value)
-                {
-                    items.Remove(pair.Value);
-                    items.Insert(index, pair.Value);
-                }
-                index++;
             }
         }
 
@@ -188,7 +182,7 @@ namespace MonitorShade
             {
                 try
                 {
-                    uint dpi = GetDpiForWindow(taskbar);
+                    uint dpi = DesktopDisplays.GetDpiForWindow(taskbar);
                     if (dpi != 0)
                     {
                         int width = GetSystemMetricsForDpi(49, dpi);  // SM_CXSMICON
@@ -205,33 +199,7 @@ namespace MonitorShade
         private static extern IntPtr FindWindow(string className, string windowName);
 
         [DllImport("user32.dll")]
-        private static extern uint GetDpiForWindow(IntPtr window);
-
-        [DllImport("user32.dll")]
         private static extern int GetSystemMetricsForDpi(int index, uint dpi);
-
-        private sealed class IconAsset : IDisposable
-        {
-            private readonly Stream stream;
-            public Size RequestedSize { get; private set; }
-            public Icon Icon { get; private set; }
-
-            public IconAsset(Size size)
-            {
-                const string name = "MonitorShade.Icons.MonitorShade.ico";
-                RequestedSize = size;
-                stream = typeof(TrayControls).Assembly.GetManifestResourceStream(name);
-                if (stream == null) throw new InvalidOperationException("缺少托盘图标资源 " + name);
-                try { Icon = new Icon(stream, size); }
-                catch { stream.Dispose(); throw; }
-            }
-
-            public void Dispose()
-            {
-                Icon.Dispose();
-                stream.Dispose();
-            }
-        }
 
         public void Dispose()
         {
