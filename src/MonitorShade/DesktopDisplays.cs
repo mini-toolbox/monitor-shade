@@ -86,9 +86,10 @@ namespace MonitorShade
             return displays;
         }
 
-        public static bool TryGetPointer(out Point point)
+        public static Point? ReadPointer()
         {
-            return GetCursorPos(out point);
+            Point point;
+            return GetCursorPos(out point) ? point : (Point?)null;
         }
     }
 
@@ -107,8 +108,10 @@ namespace MonitorShade
         private const uint WmPaint = 0x000f;
         private const uint WmDpiChanged = 0x02e0;
         private const string ClassName = "MonitorShade.BlackOverlay";
+        private const string IdleHintProperty = "MonitorShade.IdleHint";
         private const string Title = "随鼠遮屏 · MonitorShade";
         private const string Hint = "已自动遮黑，鼠标移入即可恢复显示。";
+        private const string IdleHint = "已闲置遮黑，移动鼠标即可恢复显示。";
         private static readonly Color TitleColor = Color.FromArgb(160, 160, 160);
         private static readonly Color HintColor = Color.FromArgb(128, 128, 128);
         private static readonly IntPtr Topmost = new IntPtr(-1);
@@ -118,6 +121,7 @@ namespace MonitorShade
         private IntPtr handle;
         private Rectangle lastBounds;
         private bool visible;
+        private bool showingIdleHint;
         private bool disposed;
 
         private delegate IntPtr WindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
@@ -180,6 +184,15 @@ namespace MonitorShade
         [DllImport("user32.dll")]
         private static extern bool InvalidateRect(IntPtr window, IntPtr bounds, bool erase);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetProp(IntPtr window, string name);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetProp(IntPtr window, string name, IntPtr value);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr RemoveProp(IntPtr window, string name);
+
         private static IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam)
         {
             if (message == WmPaint)
@@ -214,13 +227,14 @@ namespace MonitorShade
                     uint dpi = 0;
                     try { dpi = DesktopDisplays.GetDpiForWindow(window); }
                     catch (EntryPointNotFoundException) { /* Windows versions before 10 1607. */ }
-                    DrawHint(graphics, bounds.ToRectangle(), dpi == 0 ? graphics.DpiY : dpi);
+                    string hint = GetProp(window, IdleHintProperty) == IntPtr.Zero ? Hint : IdleHint;
+                    DrawHint(graphics, bounds.ToRectangle(), dpi == 0 ? graphics.DpiY : dpi, hint);
                 }
             }
             finally { EndPaint(window, ref paint); }
         }
 
-        private static void DrawHint(Graphics graphics, Rectangle bounds, float dpi)
+        private static void DrawHint(Graphics graphics, Rectangle bounds, float dpi, string hint)
         {
             float scale = dpi / 96f;
             int iconSize = (int)Math.Round(32 * scale);
@@ -250,7 +264,7 @@ namespace MonitorShade
                 graphics.DrawIcon(icon.Icon, iconBounds);
                 graphics.DrawString(Title, titleFont, titleBrush,
                     new RectangleF(left + iconSize + padding, top, titleWidth, rowHeight), format);
-                graphics.DrawString(Hint, hintFont, hintBrush,
+                graphics.DrawString(hint, hintFont, hintBrush,
                     new RectangleF(bounds.Left + padding, top + rowHeight + lineGap,
                         Math.Max(1, bounds.Width - 2 * padding), hintHeight), format);
             }
@@ -279,23 +293,34 @@ namespace MonitorShade
                 IntPtr.Zero, IntPtr.Zero, Instance, IntPtr.Zero);
             if (handle == IntPtr.Zero)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+            showingIdleHint = false;
             if (!SetLayeredWindowAttributes(handle, 0, 255, 2)) // LWA_ALPHA, fully opaque
             {
                 var error = new Win32Exception(Marshal.GetLastWin32Error());
-                DestroyWindow(handle);
-                handle = IntPtr.Zero;
+                Destroy();
                 throw error;
             }
         }
 
-        public void Show(Rectangle bounds)
+        public void Show(Rectangle bounds, bool idleShade)
         {
             if (disposed)
                 throw new ObjectDisposedException("BlackOverlay");
-            if (visible && bounds == lastBounds)
+            if (visible && bounds == lastBounds && showingIdleHint == idleShade)
                 return;
             if (handle == IntPtr.Zero)
                 Create(bounds);
+            if (showingIdleHint != idleShade)
+            {
+                if (idleShade)
+                {
+                    if (!SetProp(handle, IdleHintProperty, new IntPtr(1)))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                else RemoveProp(handle, IdleHintProperty);
+                InvalidateRect(handle, IntPtr.Zero, true);
+                showingIdleHint = idleShade;
+            }
             if (!SetWindowPos(handle, Topmost, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
                               SwpNoActivate | SwpShowWindow))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -309,18 +334,21 @@ namespace MonitorShade
                 return;
             if (!SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0,
                               SwpNoActivate | SwpNoZOrder | SwpNoMove | SwpNoSize | SwpHideWindow))
-            {
-                DestroyWindow(handle);
-                handle = IntPtr.Zero;
-            }
+                Destroy();
             visible = false;
+        }
+
+        private void Destroy()
+        {
+            if (handle == IntPtr.Zero) return;
+            if (showingIdleHint) RemoveProp(handle, IdleHintProperty);
+            DestroyWindow(handle);
+            handle = IntPtr.Zero;
         }
 
         public void Dispose()
         {
-            if (handle != IntPtr.Zero)
-                DestroyWindow(handle);
-            handle = IntPtr.Zero;
+            Destroy();
             visible = false;
             disposed = true;
         }

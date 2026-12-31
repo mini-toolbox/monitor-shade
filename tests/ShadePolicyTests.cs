@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using MonitorShade;
 
@@ -10,12 +11,14 @@ internal static class ShadePolicyTests
         private readonly ShadePolicy policy = new ShadePolicy();
         public string[] Connected = { "A", "B", "C" };
         public readonly Preferences Settings = new Preferences() { DelayMs = 1000 };
+        public bool IdleShade;
         public long NextChange { get { return policy.NextChangeMs; } }
 
         public void Expect(long now, string active, params string[] expected)
         {
             var selected = new HashSet<string>(Connected.Where(Settings.IsSelected), StringComparer.OrdinalIgnoreCase);
-            var covered = policy.Update(Connected, active, selected, Settings.Scope == ShadeScope.AlwaysOn, now, Settings.DelayMs);
+            var covered = policy.Update(Connected, active, selected, Settings.Scope == ShadeScope.AlwaysOn,
+                now, Settings.DelayMs, IdleShade);
             if (!covered.SetEquals(expected))
                 throw new Exception(string.Format("At {0} ms with pointer on {1}: expected [{2}], got [{3}]",
                     now, active ?? "(unknown)", string.Join(", ", expected), string.Join(", ", covered)));
@@ -130,18 +133,100 @@ internal static class ShadePolicyTests
 
     private static void NewSessionStartsWithDefaults()
     {
-        var first = new Preferences { Scope = ShadeScope.Single, ScreenId = "C", DelayMs = 5000 };
+        var first = new Preferences { Scope = ShadeScope.Single, ScreenId = "C", DelayMs = 5000, IdleShadeDelayMs = 60000 };
         var second = new Preferences();
-        if (second.Scope != ShadeScope.All || second.ScreenId != null || second.DelayMs != 0
+        if (second.Scope != ShadeScope.All || second.ScreenId != null || second.DelayMs != 0 || second.IdleShadeDelayMs != 0
             || !second.IsSelected("A") || !first.IsSelected("C"))
-            throw new Exception("A new session did not start with immediate shading on all screens");
+            throw new Exception("A new session did not start with the default shading settings");
+    }
+
+    private static void WithPreferencesFile(Action<string> test)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "MonitorShadeTests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, Preferences.FileName);
+        try { test(path); }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(directory);
+        }
+    }
+
+    private static void RestorePortableSettings()
+    {
+        WithPreferencesFile(path =>
+        {
+            var settings = new Preferences { Scope = ShadeScope.Single, ScreenId = "c", DelayMs = 5000,
+                IdleShadeDelayMs = 10 * Preferences.MinuteMs };
+            settings.Save(path);
+
+            var restored = Preferences.Load(path, new[] { "A", "C" });
+            if (restored.Scope != ShadeScope.Single || restored.ScreenId != "C" || restored.DelayMs != 5000
+                || restored.IdleShadeDelayMs != 10 * Preferences.MinuteMs)
+                throw new Exception("The portable settings did not restore the screen and both timers");
+
+            var disconnected = Preferences.Load(path, new[] { "A", "B" });
+            if (disconnected.Scope != ShadeScope.AlwaysOn || disconnected.ScreenId != null || disconnected.DelayMs != 5000
+                || disconnected.IdleShadeDelayMs != 10 * Preferences.MinuteMs)
+                throw new Exception("An unavailable screen changed the scope or timers incorrectly");
+
+            restored.Scope = ShadeScope.All;
+            restored.Save(path);
+            if (File.ReadAllLines(path).Any(line => line.StartsWith("screenId=", StringComparison.OrdinalIgnoreCase))
+                || Preferences.Load(path, new[] { "A" }).Scope != ShadeScope.All)
+                throw new Exception("Overwriting the configuration kept an inactive screen selection");
+        });
+    }
+
+    private static void UseDefaultsForInvalidSettings()
+    {
+        WithPreferencesFile(path =>
+        {
+            var missing = Preferences.Load(path, new[] { "A" });
+            if (missing.Scope != ShadeScope.All || missing.DelayMs != 0 || missing.IdleShadeDelayMs != 0 || File.Exists(path))
+                throw new Exception("A missing file did not use the default settings");
+
+            File.WriteAllLines(path, new[] { "scope=invalid", "delayMs=4", "idleShadeDelayMs=-1", "invalid line" });
+            var invalid = Preferences.Load(path, new[] { "A" });
+            if (invalid.Scope != ShadeScope.All || invalid.DelayMs != 0 || invalid.IdleShadeDelayMs != 0)
+                throw new Exception("Invalid settings were applied");
+        });
+    }
+
+    private static void IdleShadeTakesPrecedenceAndRestoresSingleSelection()
+    {
+        var d = new Desktop();
+        d.Settings.Scope = ShadeScope.Single;
+        d.Settings.ScreenId = "C";
+        d.Expect(0, "A");
+        d.Expect(1000, "A", "C");
+        d.IdleShade = true;
+        d.Expect(600000, null, "A", "B", "C");
+        d.Connected = new[] { "A", "C", "D" };
+        d.Expect(600001, null, "A", "C", "D");
+        d.IdleShade = false;
+        d.Expect(600002, "A", "C");
+    }
+
+    private static void IdleShadeWorksWithOneMonitorAndAlwaysOn()
+    {
+        var d = new Desktop();
+        d.Connected = new[] { "A" };
+        d.Settings.Scope = ShadeScope.AlwaysOn;
+        d.Expect(0, "A");
+        d.IdleShade = true;
+        d.Expect(600000, null, "A");
+        d.IdleShade = false;
+        d.Expect(600001, "A");
     }
 
     private static int Main()
     {
         var cases = new Action[] { CrossingScreens, SingleAndAllRespectDelay, PauseAndRecoverPointer,
             DisconnectAndReconnect, ChangeDelay, WakeForEachDeadline, SingleSurvivesReconnectAndAllIncludesNewScreens,
-            NewSessionStartsWithDefaults };
+            NewSessionStartsWithDefaults, RestorePortableSettings, UseDefaultsForInvalidSettings,
+            IdleShadeTakesPrecedenceAndRestoresSingleSelection, IdleShadeWorksWithOneMonitorAndAlwaysOn };
         foreach (Action test in cases)
         {
             try { test(); }

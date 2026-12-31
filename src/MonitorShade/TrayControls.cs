@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -16,11 +17,17 @@ namespace MonitorShade
         private readonly ContextMenuStrip menu;
         private readonly ToolStripMenuItem autoMenu;
         private readonly ToolStripMenuItem allScreensItem;
-        private readonly ToolStripMenuItem alwaysOnItem;
+        private readonly ToolStripMenuItem crossScreenOffItem;
+        private readonly ToolStripMenuItem startupItem;
+        private readonly StartupShortcut startup = new StartupShortcut(
+            Environment.GetFolderPath(Environment.SpecialFolder.Startup, Environment.SpecialFolderOption.DoNotVerify),
+            Application.ExecutablePath);
         private readonly Dictionary<string, ToolStripMenuItem> screenItems =
             new Dictionary<string, ToolStripMenuItem>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> connected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, ToolStripMenuItem> delayChoices =
+            new Dictionary<int, ToolStripMenuItem>();
+        private readonly Dictionary<int, ToolStripMenuItem> idleShadeChoices =
             new Dictionary<int, ToolStripMenuItem>();
         private readonly Action<ShadeScope, string> selectScope;
         private const string ProjectUrl = "https://github.com/mini-toolbox/monitor-shade";
@@ -28,7 +35,7 @@ namespace MonitorShade
         private const string DisplayPrefix = @"\\.\DISPLAY";
         private bool disposed;
 
-        public TrayControls(Action<ShadeScope, string> selectScope, Action<int> changeDelayMs, Action exit)
+        public TrayControls(Action<ShadeScope, string> selectScope, Action<int> changeDelayMs, Action<int> changeIdleShadeDelayMs, Action exit)
         {
             this.selectScope = selectScope;
             menu = new ContextMenuStrip();
@@ -37,28 +44,62 @@ namespace MonitorShade
             allScreensItem = new ToolStripMenuItem("所有屏幕");
             allScreensItem.Click += delegate { selectScope(ShadeScope.All, null); };
             autoMenu.DropDownItems.Add(allScreensItem);
+            crossScreenOffItem = new ToolStripMenuItem("关闭");
+            crossScreenOffItem.Click += delegate { selectScope(ShadeScope.AlwaysOn, null); };
+            autoMenu.DropDownItems.Add(crossScreenOffItem);
+
+            var delayMenu = new ToolStripMenuItem("遮黑延时") {
+                ToolTipText = "鼠标离开所选屏幕后，等待多久再遮黑。"
+            };
+            foreach (int delayMs in Preferences.DelaysMs)
+            {
+                var choice = new ToolStripMenuItem(delayMs == 0 ? "立即" : (delayMs / 1000) + " 秒");
+                choice.Click += delegate { changeDelayMs(delayMs); };
+                delayChoices.Add(delayMs, choice);
+                delayMenu.DropDownItems.Add(choice);
+            }
+            autoMenu.DropDownItems.Add(new ToolStripSeparator());
+            autoMenu.DropDownItems.Add(delayMenu);
             autoMenu.DropDownOpening += delegate { RemoveUnavailableScreenItems(); };
             menu.Items.Add(autoMenu);
 
-            alwaysOnItem = new ToolStripMenuItem("全部常亮");
-            alwaysOnItem.Click += delegate { selectScope(ShadeScope.AlwaysOn, null); };
-            menu.Items.Add(alwaysOnItem);
-            menu.Items.Add(new ToolStripSeparator());
-
-            var delayMenu = new ToolStripMenuItem("遮黑延时");
-            foreach (int delay in new int[] { 0, 1000, 3000, 5000, 10000 })
+            var idleShadeMenu = new ToolStripMenuItem("闲置遮黑") {
+                ToolTipText = "设定鼠标静止多久后遮黑所有屏幕。"
+            };
+            foreach (int delayMs in Preferences.IdleDelaysMs)
             {
-                int value = delay;
-                var choice = new ToolStripMenuItem(value == 0 ? "立即" : (value / 1000) + " 秒");
-                choice.Click += delegate { changeDelayMs(value); };
-                delayChoices.Add(value, choice);
-                delayMenu.DropDownItems.Add(choice);
+                var choice = new ToolStripMenuItem(delayMs == 0 ? "关闭" : (delayMs / Preferences.MinuteMs) + " 分钟");
+                choice.Click += delegate { changeIdleShadeDelayMs(delayMs); };
+                idleShadeChoices.Add(delayMs, choice);
+                idleShadeMenu.DropDownItems.Add(choice);
             }
-            menu.Items.Add(delayMenu);
+            menu.Items.Add(idleShadeMenu);
             menu.Items.Add(new ToolStripSeparator());
+            startupItem = new ToolStripMenuItem("开机启动") {
+                Checked = startup.Enabled,
+                ToolTipText = "登录 Windows 后自动启动随鼠遮屏。"
+            };
+            startupItem.Click += delegate { ToggleStartup(); };
+            menu.Opening += delegate { startupItem.Checked = startup.Enabled; };
+            menu.Items.Add(startupItem);
             menu.Items.Add(CreateAboutMenu());
             menu.Items.Add("退出", null, delegate { exit(); });
             trayIcon = new NotifyIcon { ContextMenuStrip = menu, Text = "随鼠遮屏" };
+        }
+
+        private void ToggleStartup()
+        {
+            try { startup.SetEnabled(!startup.Enabled); }
+            catch (IOException error) { ShowStartupError(error); }
+            catch (UnauthorizedAccessException error) { ShowStartupError(error); }
+            catch (COMException error) { ShowStartupError(error); }
+            startupItem.Checked = startup.Enabled;
+        }
+
+        private static void ShowStartupError(Exception error)
+        {
+            MessageBox.Show("无法更改开机启动。\n" + error.Message, "随鼠遮屏",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private static ToolStripMenuItem CreateAboutMenu()
@@ -105,14 +146,16 @@ namespace MonitorShade
             }
 
             allScreensItem.Checked = settings.Scope == ShadeScope.All;
-            alwaysOnItem.Checked = settings.Scope == ShadeScope.AlwaysOn;
+            crossScreenOffItem.Checked = settings.Scope == ShadeScope.AlwaysOn;
             foreach (var choice in delayChoices)
                 choice.Value.Checked = choice.Key == settings.DelayMs;
+            foreach (var choice in idleShadeChoices)
+                choice.Value.Checked = choice.Key == settings.IdleShadeDelayMs;
 
-            string status = alwaysOnItem.Checked ? "全部常亮" : "自动遮黑 · 所有屏幕";
+            string status = crossScreenOffItem.Checked ? "跨屏遮黑已关闭" : "自动遮黑 · 所有屏幕";
             if (selected != null)
                 status = "自动遮黑 · " + ScreenName(selected) + (offline ? "（已断开）" : "");
-            string hint = alwaysOnItem.Checked || offline ? "" : "\n" + AutoShadeHint;
+            string hint = crossScreenOffItem.Checked || offline ? "" : "\n" + AutoShadeHint;
             string tip = "随鼠遮屏 · " + status + hint;
             // NotifyIcon.Text accepts up to 63 UTF-16 code units on .NET Framework.
             if (tip.Length > 63) tip = "随鼠遮屏 · 自动遮黑 · 指定屏幕" + (offline ? "（已断开）" : "") + hint;

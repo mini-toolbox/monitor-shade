@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -13,7 +14,9 @@ namespace MonitorShade
     internal sealed class ShadeContext : ApplicationContext
     {
         private readonly Stopwatch clock = Stopwatch.StartNew();
-        private readonly Preferences settings = new Preferences();
+        private readonly Preferences settings;
+        private readonly string settingsPath;
+        private readonly Func<Point?> readPointer;
         private readonly TrayControls tray;
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         private readonly Dictionary<string, BlackOverlay> overlays =
@@ -22,15 +25,27 @@ namespace MonitorShade
         private readonly HashSet<string> selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private ShadePolicy policy = new ShadePolicy();
         private string lastActive;
+        private Point? lastIdlePointer;
+        private long lastPointerMoveAt;
+        private bool idleShaded;
         private long nextDisplayCheck;
         private long overlayRetryAt;
         private int displayChangePending;
+        private bool saveWarningShown;
 
-        public ShadeContext()
+        public ShadeContext() : this(DesktopDisplays.ReadPointer,
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Preferences.FileName))
         {
+        }
+
+        internal ShadeContext(Func<Point?> readPointer, string settingsPath)
+        {
+            this.readPointer = readPointer;
+            this.settingsPath = settingsPath;
             ReadDisplays();
+            settings = Preferences.Load(settingsPath, displays.Select(display => display.Id));
             nextDisplayCheck = clock.ElapsedMilliseconds + 1000;
-            tray = new TrayControls(SelectScope, SetDelay, ExitThread);
+            tray = new TrayControls(SelectScope, SetDelay, SetIdleShadeDelay, ExitThread);
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
             timer.Tick += delegate { Refresh(false); };
             timer.Interval = 32;
@@ -91,24 +106,39 @@ namespace MonitorShade
             }
 
             bool alwaysOn = settings.Scope == ShadeScope.AlwaysOn;
-            bool watchPointer = !alwaysOn && selected.Count > 0 && displays.Count > 1;
+            bool watchCrossScreen = !alwaysOn && selected.Count > 0 && displays.Count > 1;
+            bool idleShadeEnabled = settings.IdleShadeDelayMs > 0;
+            bool watchPointer = watchCrossScreen || idleShadeEnabled;
+            Point? pointer = watchPointer ? readPointer() : null;
+            bool idleShade = idleShadeEnabled && IsPointerIdle(pointer, now);
+            bool idleChanged = idleShade != idleShaded;
+            idleShaded = idleShade;
             if (force) timer.Interval = watchPointer ? 32 : 250;
             string active = null;
-            Point pointer;
-            if (watchPointer && DesktopDisplays.TryGetPointer(out pointer))
+            if (!idleShade && watchCrossScreen && pointer.HasValue)
             {
                 foreach (DisplayInfo display in displays)
                 {
-                    if (!display.Bounds.Contains(pointer)) continue;
+                    if (!display.Bounds.Contains(pointer.Value)) continue;
                     active = display.Id;
                     break;
                 }
             }
-            if (!force && active == lastActive && now < policy.NextChangeMs) return;
+            if (!force && !idleChanged && active == lastActive && now < policy.NextChangeMs) return;
             lastActive = active;
             var cover = policy.Update(displays.Select(display => display.Id), active, selected,
-                alwaysOn, now, settings.DelayMs);
+                alwaysOn, now, settings.DelayMs, idleShade);
             if (overlayRetryAt == 0) ApplyOverlays(cover, now);
+        }
+
+        private bool IsPointerIdle(Point? pointer, long now)
+        {
+            if (pointer != lastIdlePointer)
+            {
+                lastIdlePointer = pointer;
+                lastPointerMoveAt = now;
+            }
+            return pointer.HasValue && now - lastPointerMoveAt >= settings.IdleShadeDelayMs;
         }
 
         private void ApplyOverlays(HashSet<string> cover, long now)
@@ -125,7 +155,7 @@ namespace MonitorShade
                     overlay = new BlackOverlay();
                     overlays.Add(display.Id, overlay);
                 }
-                try { overlay.Show(display.Bounds); }
+                try { overlay.Show(display.Bounds, idleShaded); }
                 catch (Win32Exception)
                 {
                     // The desktop can change between enumeration and native window placement.
@@ -142,13 +172,37 @@ namespace MonitorShade
                 !displays.Any(display => string.Equals(display.Id, id, StringComparison.OrdinalIgnoreCase))) return;
             settings.Scope = scope;
             settings.ScreenId = scope == ShadeScope.Single ? id : null;
-            Refresh(true);
+            ApplyAndSave();
         }
 
         private void SetDelay(int delayMs)
         {
             settings.DelayMs = delayMs;
+            ApplyAndSave();
+        }
+
+        private void SetIdleShadeDelay(int delayMs)
+        {
+            if (settings.IdleShadeDelayMs == delayMs) return;
+            settings.IdleShadeDelayMs = delayMs;
+            lastIdlePointer = null;
+            ApplyAndSave();
+        }
+
+        private void ApplyAndSave()
+        {
             Refresh(true);
+            try { settings.Save(settingsPath); }
+            catch (IOException error) { ShowSaveWarning(error); }
+            catch (UnauthorizedAccessException error) { ShowSaveWarning(error); }
+        }
+
+        private void ShowSaveWarning(Exception error)
+        {
+            if (saveWarningShown) return;
+            saveWarningShown = true;
+            MessageBox.Show("设置已在本次运行生效。保存 " + Preferences.FileName + " 失败。\n" + error.Message,
+                "随鼠遮屏", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private void ClearOverlays()
